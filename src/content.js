@@ -443,7 +443,11 @@
       const parent = segment.node.parentElement;
       weights.set(parent, (weights.get(parent) || 0) + sliceOf(segment).trim().length);
     }
-    const base = [...weights].reduce((best, entry) => (entry[1] > best[1] ? entry : best))[0];
+    // 바탕 글자: 다른 조각을 모두 감싸는 요소의 글자. 없으면 글자가 가장 많은 요소로 본다.
+    const parents = [...weights.keys()];
+    const base =
+      parents.find((parent) => parents.every((other) => parent.contains(other))) ||
+      [...weights].reduce((best, entry) => (entry[1] > best[1] ? entry : best))[0];
     const isAnchor = (segment) =>
       segment.context || (!isBlank(sliceOf(segment)) && segment.node.parentElement !== base);
 

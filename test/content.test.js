@@ -586,6 +586,21 @@ test('선택이 링크에서 끝나면 남는 번역 글자를 링크에 붙여 
   assert.equal(p.innerHTML, before);
 });
 
+test('링크 글자가 문단에서 가장 길어도 링크에 그 번역이 들어간다', async () => {
+  const page = idle(
+    dictionary({
+      'See the complete installation guide now.': '전체 설치 안내서를 지금 보세요.',
+      'the complete installation guide': '전체 설치 안내서',
+    }),
+  );
+  const p = page.window.document.createElement('p');
+  p.innerHTML = 'See <a href="/g">the complete installation guide</a> now.';
+  page.window.document.body.appendChild(p);
+  await page.drag(p.firstChild, 0, p.lastChild, 5);
+  await clickAction(page);
+  assert.equal(p.innerHTML, '<a href="/g">전체 설치 안내서</a>를 지금 보세요.');
+});
+
 test('문장 중간의 버튼 글자는 문맥으로만 번역하고 버튼 자체는 바꾸지 않는다', async () => {
   const page = setup(
     dictionary({
