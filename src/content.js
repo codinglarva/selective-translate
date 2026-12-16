@@ -212,11 +212,13 @@
     const kept = [];
     // 글자가 없어 빠지는 줄의 <br> 개수는 다음 줄로 넘겨 빈 줄을 잃지 않는다.
     let skipped = 0;
+    let skippedBlock = null;
     for (const { block, parts, continued } of groups) {
       const translatable = (part) => typeof part !== 'string' && !part.context && !isBlank(sliceOf(part));
       const first = parts.findIndex(translatable);
       if (first < 0) {
-        skipped += continued;
+        skipped = (skippedBlock === block ? skipped : 0) + continued;
+        skippedBlock = block;
         continue;
       }
       const last = parts.length - 1 - [...parts].reverse().findIndex(translatable);
@@ -229,7 +231,7 @@
       const segments = inner.filter((part) => typeof part !== 'string');
       const previous = kept[kept.length - 1];
       const role = /^H[1-6]$/.test(block.tagName) ? 'heading' : block.tagName === 'LI' ? 'item' : 'plain';
-      kept.push({ block, text, segments, role, continued: previous && previous.block === block ? continued + skipped : 0 });
+      kept.push({ block, text, segments, role, continued: previous && previous.block === block ? continued + (skippedBlock === block ? skipped : 0) : 0 });
       skipped = 0;
     }
     return {

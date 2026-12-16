@@ -1075,3 +1075,11 @@ test('<br> 뒤 링크 앞의 공백은 교체할 자리로 남긴다', async () 
   await tick();
   assert.equal(target.querySelector('a').textContent, '문서');
 });
+
+test('글자 없는 안쪽 블록의 <br>은 바깥 문단의 줄바꿈으로 세지 않는다', async () => {
+  const page = setup(async (text) => ({ ok: true, text: `ko(${text})` }));
+  page.byId('item-a').innerHTML = 'First<br>Second<p> <br> </p>Third';
+  page.fire('item-a', 'click');
+  await tick();
+  assert.equal(page.body.querySelectorAll('br').length, 1);
+});
