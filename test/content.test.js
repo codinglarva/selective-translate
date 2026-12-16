@@ -10,7 +10,7 @@ const PAGE = `<!doctype html><html><body>
       <span style="position:absolute;width:1px;height:1px;overflow:hidden">screen reader only</span>
       <button id="inner-button">Copy</button>
     </p>
-    <p id="inline">Run <code>npm install</code> first.<br>Then restart</p>
+    <p id="inline">Run <code>npm install</code> first.<br>Then re<br style="display:none">start <span style="visibility:hidden">gone <b style="visibility:visible">now</b></span></p>
     <pre id="code">const a = 1;</pre>
     <button id="button">Subscribe</button>
     <a id="link" href="https://example.com/next">Next page</a>
@@ -193,7 +193,7 @@ test('인라인 코드는 문장에 남기고 줄바꿈은 공백으로 잇는�
   const page = setup(async () => ({ ok: true, text: '번역' }));
   page.fire('inline', 'click');
   await tick();
-  assert.deepEqual(page.calls, ['Run npm install first. Then restart']);
+  assert.deepEqual(page.calls, ['Run npm install first. Then restart now']);
 });
 
 test('옆과 아래에 자리가 없으면 말풍선을 문단 위에 둔다', async () => {

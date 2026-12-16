@@ -104,9 +104,9 @@
     if (typeof element.checkVisibility === 'function') {
       if (!element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
     }
+    if (window.getComputedStyle(element).visibility === 'hidden') return false;
     for (let node = element; node && node !== boundary; node = node.parentElement) {
-      const style = window.getComputedStyle(node);
-      if (style.display === 'none' || style.visibility === 'hidden' || isClippedAway(node)) return false;
+      if (window.getComputedStyle(node).display === 'none' || isClippedAway(node)) return false;
     }
     return true;
   }
@@ -117,7 +117,7 @@
     let text = '';
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (node.nodeType === 1) {
-        if (node.tagName === 'BR') text += ' ';
+        if (node.tagName === 'BR' && isVisible(node, block)) text += ' ';
         continue;
       }
       const parent = node.parentElement;
@@ -176,6 +176,7 @@
   function setBody(kind, text) {
     body.dataset.kind = kind;
     body.textContent = text;
+    placeBubble();
   }
 
   function showStatus(status) {
