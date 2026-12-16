@@ -552,6 +552,20 @@ test('여러 노드를 교체한 뒤 페이지가 일부만 바꿨으면 나머�
   assert.equal(p.childNodes[2].nodeValue, ' fruit. ');
 });
 
+test('겹치는 부분이 다른 낱말의 중간이면 서식 자리로 쓰지 않는다', async () => {
+  const sentence = 'Please read the important notice and visit the help center today.';
+  for (const whole of ['오늘 덜중요한 일을 읽고 도움말 센터를 방문하세요.', '공지중요한 것을 읽고 도움말 센터를 방문하세요.']) {
+    const page = setup(
+      dictionary({ [sentence]: whole, 'important notice': '중요한 공지', 'help center': '도움말 센터' }),
+    );
+    page.fire('rich', 'click');
+    await tick();
+    await clickAction(page);
+    assert.equal(page.byId('rich').querySelector('b').textContent, '중요한 공지', whole);
+    assert.match(page.byId('rich').firstChild.nodeValue, /^ko\(/);
+  }
+});
+
 test('문장 중간의 버튼 글자는 문맥으로만 번역하고 버튼 자체는 바꾸지 않는다', async () => {
   const page = setup(
     dictionary({

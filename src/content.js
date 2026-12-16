@@ -410,13 +410,20 @@
       return count(piece) > wanted ? null : { at: text.indexOf(piece, from), length: piece.length };
     }
     const least = Math.max(2, Math.ceil(piece.length / 2));
+    // 낱말 중간에서 시작하는 자리는 다른 낱말의 일부일 수 있어 받지 않는다(한국어 조사 때문에 끝은 따지지 않는다).
+    const atWordStart = (at) => at === 0 || !/[\p{L}\p{N}]/u.test(text[at - 1]);
     for (let length = piece.length - 1; length >= least; length -= 1) {
+      const hits = new Set();
       for (let start = 0; start + length <= piece.length; start += 1) {
         const part = piece.slice(start, start + length);
         if (part !== part.trim()) continue;
-        const at = text.indexOf(part, from);
-        if (at >= 0) return count(part) > 1 ? null : { at, length };
+        for (let at = text.indexOf(part, from); at >= 0; at = text.indexOf(part, at + 1)) {
+          if (atWordStart(at)) hits.add(at);
+        }
       }
+      // 같은 길이로 겹치는 자리가 둘 이상이면 어느 쪽인지 알 수 없다.
+      if (hits.size > 1) return null;
+      if (hits.size === 1) return { at: [...hits][0], length };
     }
     return null;
   }
