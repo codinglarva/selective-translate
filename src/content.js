@@ -6,14 +6,14 @@
 
   const BLOCK_SELECTOR = 'p, li, blockquote, h1, h2, h3, h4, h5, h6, dd, dt, figcaption, td, th';
   const EXCLUDED_SELECTOR =
-    'button, input, textarea, select, option, pre, code, script, style, noscript, ' +
+    'button, input, textarea, select, option, pre, script, style, noscript, ' +
     '[contenteditable=""], [contenteditable="true"], [hidden], [aria-hidden="true"]';
   const BUBBLE_WIDTH = 320;
   const GAP = 12;
   const EDGE = 8;
 
   const STYLES = `
-    :host { all: initial; }
+    :host { all: initial; position: fixed; top: 0; left: 0; z-index: 2147483647; }
     .outline, .hint, .bubble {
       position: fixed; box-sizing: border-box;
       font: 13px/1.5 Inter, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
@@ -91,22 +91,35 @@
   outline.hidden = hint.hidden = bubble.hidden = true;
   root.append(outline, hint, bubble);
 
+  // 화면 밖으로 밀거나 1px로 잘라 숨기는 방식(sr-only 등)
+  function isClippedAway(element) {
+    const rect = element.getBoundingClientRect();
+    if (rect.right + window.scrollX < 0 || rect.bottom + window.scrollY < 0) return true;
+    const style = window.getComputedStyle(element);
+    if (/^rect\((0(px)?[,\s]*){4}\)$/.test(style.clip || '')) return true;
+    return (rect.width <= 1 || rect.height <= 1) && /hidden|clip/.test(style.overflow || '');
+  }
+
   function isVisible(element, boundary) {
     if (typeof element.checkVisibility === 'function') {
-      return element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+      if (!element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
     }
-    for (let node = element; node; node = node.parentElement) {
+    for (let node = element; node && node !== boundary; node = node.parentElement) {
       const style = window.getComputedStyle(node);
-      if (style.display === 'none' || style.visibility === 'hidden') return false;
-      if (node === boundary) break;
+      if (style.display === 'none' || style.visibility === 'hidden' || isClippedAway(node)) return false;
     }
     return true;
   }
 
   function visibleText(block) {
-    const walker = document.createTreeWalker(block, window.NodeFilter.SHOW_TEXT);
+    const { SHOW_TEXT, SHOW_ELEMENT } = window.NodeFilter;
+    const walker = document.createTreeWalker(block, SHOW_TEXT | SHOW_ELEMENT);
     let text = '';
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.nodeType === 1) {
+        if (node.tagName === 'BR') text += ' ';
+        continue;
+      }
       const parent = node.parentElement;
       if (!parent || parent.closest(EXCLUDED_SELECTOR) || !isVisible(parent, block)) continue;
       text += node.nodeValue;
@@ -153,6 +166,8 @@
     } else {
       left = Math.max(EDGE, Math.min(rect.left, viewport - BUBBLE_WIDTH - EDGE));
       top = rect.bottom + GAP;
+      const height = bubble.offsetHeight;
+      if (top + height > window.innerHeight) top = Math.max(EDGE, rect.top - GAP - height);
     }
     bubble.style.left = `${left}px`;
     bubble.style.top = `${top}px`;
@@ -176,7 +191,7 @@
     if (result.ok) {
       setBody('translation', result.text);
     } else if (result.reason === 'unsupported') {
-      setBody('notice', '이 브라우저는 Chrome 내장 번역(Translator API)을 지원하지 않습니다.\n데스크톱 Chrome 138 이상에서 사용할 수 있습니다. 원문은 그대로 유지됩니다.');
+      setBody('notice', '이 페이지에서는 Chrome 내장 번역(Translator API)을 사용할 수 없습니다.\n데스크톱 Chrome 138 이상과 HTTPS 페이지가 필요합니다. 원문은 그대로 유지됩니다.');
     } else if (result.reason === 'pair-unavailable') {
       setBody('notice', '이 기기에서는 영어 → 한국어 내장 번역을 사용할 수 없습니다.\n원문은 그대로 유지됩니다.');
     } else {

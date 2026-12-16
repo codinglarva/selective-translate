@@ -7,9 +7,10 @@ const PAGE = `<!doctype html><html><body>
     <h1 id="title">Release notes</h1>
     <p id="target">Hello <a href="https://example.com/">world</a>.
       <span style="display:none">hidden text</span>
-      <code>npm test</code>
+      <span style="position:absolute;width:1px;height:1px;overflow:hidden">screen reader only</span>
       <button id="inner-button">Copy</button>
     </p>
+    <p id="inline">Run <code>npm install</code> first.<br>Then restart</p>
     <pre id="code">const a = 1;</pre>
     <button id="button">Subscribe</button>
     <a id="link" href="https://example.com/next">Next page</a>
@@ -108,7 +109,7 @@ test('미지원이면 원문을 그대로 두고 안내를 보여준다', async 
   const before = page.window.document.body.innerHTML;
   page.fire('target', 'click');
   await tick();
-  assert.match(page.body.textContent, /지원하지 않습니다/);
+  assert.match(page.body.textContent, /사용할 수 없습니다/);
   assert.match(page.body.textContent, /원문은 그대로/);
   assert.equal(page.body.dataset.kind, 'notice');
   assert.equal(page.window.document.body.innerHTML, before);
@@ -186,4 +187,21 @@ test('선택 모드가 아닐 때 Esc는 열린 말풍선을 닫는다', async (
   assert.equal(page.bubble.hidden, false);
   page.key('Escape');
   assert.equal(page.bubble.hidden, true);
+});
+
+test('인라인 코드는 문장에 남기고 줄바꿈은 공백으로 잇는다', async () => {
+  const page = setup(async () => ({ ok: true, text: '번역' }));
+  page.fire('inline', 'click');
+  await tick();
+  assert.deepEqual(page.calls, ['Run npm install first. Then restart']);
+});
+
+test('옆과 아래에 자리가 없으면 말풍선을 문단 위에 둔다', async () => {
+  const page = setup(async () => ({ ok: true, text: '번역' }));
+  const target = page.window.document.getElementById('target');
+  target.getBoundingClientRect = () => ({ top: 700, bottom: 760, left: 0, right: 1024, width: 1024, height: 60 });
+  Object.defineProperty(page.bubble, 'offsetHeight', { value: 100 });
+  page.fire('target', 'click');
+  await tick();
+  assert.equal(page.bubble.style.top, `${700 - 12 - 100}px`);
 });
