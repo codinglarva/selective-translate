@@ -1,18 +1,26 @@
 {
   "manifest_version": 3,
   "name": "Selective Translate",
-  "version": "0.1.0",
-  "description": "클릭한 영어 문단을 Chrome 내장 Translator로 한국어로 번역해 옆에 보여줍니다. 서버·외부 API를 쓰지 않습니다.",
+  "version": "0.2.0",
+  "description": "드래그한 텍스트나 클릭한 문단을 Chrome 내장 Translator로 영어↔한국어 번역해 옆에 보여줍니다. 서버·외부 API를 쓰지 않습니다.",
   "minimum_chrome_version": "138",
-  "permissions": ["activeTab", "scripting"],
+  "permissions": ["activeTab", "scripting", "storage"],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["src/translator.js", "src/content.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
-    "default_title": "문단 선택 번역 (Alt+Shift+Y)"
+    "default_title": "Selective Translate",
+    "default_popup": "src/popup.html"
   },
   "background": {
     "service_worker": "src/background.js"
   },
   "commands": {
-    "_execute_action": {
+    "toggle-paragraph-mode": {
       "suggested_key": {
         "default": "Alt+Shift+Y"
       },

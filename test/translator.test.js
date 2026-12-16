@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { translate } = require('../src/translator.js');
+const { translate, detect, supported } = require('../src/translator.js');
 
 function fakeApi({ availability = 'available', progress = [], createError } = {}) {
   const calls = { create: [], translate: [] };
@@ -71,4 +71,77 @@ test('같은 API에서는 번역기를 한 번만 만든다', async () => {
 test('번역기 생성이 실패하면 error와 사유를 돌려준다', async () => {
   const api = fakeApi({ createError: new Error('NotAllowedError') });
   assert.deepEqual(await translate('Hello', { api }), { ok: false, reason: 'error', message: 'NotAllowedError' });
+});
+
+test('언어 쌍마다 번역기를 따로 만들고 재사용한다', async () => {
+  const api = fakeApi();
+  await translate('안녕', { api, source: 'ko', target: 'en' });
+  assert.deepEqual(api.calls.pair, { sourceLanguage: 'ko', targetLanguage: 'en' });
+  await translate('Hello', { api });
+  await translate('또', { api, source: 'ko', target: 'en' });
+  assert.equal(api.calls.create.length, 2);
+  assert.equal(api.calls.create[0].sourceLanguage, 'ko');
+  assert.equal(api.calls.create[1].sourceLanguage, 'en');
+});
+
+test('supported는 Translator API 유무를 알려준다', () => {
+  assert.equal(supported(undefined), false);
+  assert.equal(supported(fakeApi()), true);
+});
+
+function fakeDetector(results, { availability = 'available' } = {}) {
+  const calls = { create: 0, detect: [] };
+  return {
+    calls,
+    availability: async () => availability,
+    create: async () => {
+      calls.create += 1;
+      return {
+        detect: async (text) => {
+          calls.detect.push(text);
+          return results;
+        },
+      };
+    },
+  };
+}
+
+test('한글이 절반 이상이면 감지기 없이 한국어로 본다', async () => {
+  const api = fakeDetector([{ detectedLanguage: 'en', confidence: 0.9 }]);
+  assert.equal(await detect('React 컴포넌트를 사용합니다', { api }), 'ko');
+  assert.equal(api.calls.create, 0);
+});
+
+test('내장 감지 결과가 영어·한국어면 그대로 쓰고 감지기를 재사용한다', async () => {
+  const api = fakeDetector([{ detectedLanguage: 'en', confidence: 0.9 }]);
+  assert.equal(await detect('Apples are red.', { api }), 'en');
+  assert.equal(await detect('They grow on trees.', { api }), 'en');
+  assert.equal(api.calls.create, 1);
+});
+
+test('짧은 영어처럼 감지가 불확실하면 라틴 문자만 있을 때 영어로 본다', async () => {
+  assert.equal(await detect('Sign in', { api: fakeDetector([{ detectedLanguage: 'und', confidence: 0.3 }]) }), 'en');
+  assert.equal(await detect('Sign in', { api: fakeDetector([{ detectedLanguage: 'fr', confidence: 0.4 }]) }), 'en');
+  assert.equal(await detect('Sign in', { api: undefined }), 'en');
+});
+
+test('영·한이 아닌 언어와 글자가 없는 선택은 null이다', async () => {
+  const french = fakeDetector([{ detectedLanguage: 'fr', confidence: 0.95 }]);
+  assert.equal(await detect('Les pommes sont rouges', { api: french }), null);
+  const japanese = fakeDetector([{ detectedLanguage: 'ja', confidence: 0.99 }]);
+  assert.equal(await detect('りんごは赤いです', { api: japanese }), null);
+  assert.equal(await detect('りんごは赤いです', { api: undefined }), null);
+  assert.equal(await detect('1234 5678', { api: undefined }), null);
+});
+
+test('감지기를 쓸 수 없거나 오류가 나도 글자 기준으로 판단한다', async () => {
+  assert.equal(await detect('Hello there', { api: fakeDetector([], { availability: 'unavailable' }) }), 'en');
+  const broken = { availability: async () => 'available', create: async () => { throw new Error('x'); } };
+  assert.equal(await detect('Hello there', { api: broken }), 'en');
+});
+
+test('감지 모델 준비가 늦으면 기다리지 않고 글자 기준으로 판단한다', async () => {
+  const stuck = { availability: async () => 'downloadable', create: () => new Promise(() => {}) };
+  assert.equal(await detect('Hello there', { api: stuck, timeout: 10 }), 'en');
+  assert.equal(await detect('りんごは赤いです', { api: stuck, timeout: 10 }), null);
 });

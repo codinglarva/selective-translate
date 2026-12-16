@@ -1,7 +1,9 @@
 (() => {
-  if (globalThis.__selectiveTranslate) {
-    globalThis.__selectiveTranslate.toggle();
-    return;
+  const previous = globalThis.__selectiveTranslate;
+  if (previous && previous.version === 2) return;
+  if (previous) {
+    previous.stop();
+    previous.closeBubble();
   }
 
   const BLOCK_SELECTOR = 'p, li, blockquote, h1, h2, h3, h4, h5, h6, dd, dt, figcaption, td, th';
@@ -11,6 +13,11 @@
   const BUBBLE_WIDTH = 320;
   const GAP = 12;
   const EDGE = 8;
+  const MIN_DRAG_LENGTH = 2;
+  const MAX_DRAG_LENGTH = 5000;
+  const DRAG_DISTANCE = 3;
+  const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
+  const LANGUAGE_NAMES = { en: '영어', ko: '한국어' };
 
   const STYLES = `
     :host { all: initial; position: fixed; top: 0; left: 0; z-index: 2147483647; }
@@ -48,12 +55,23 @@
     .body { padding: 10px 12px 12px; overflow: auto; white-space: pre-wrap; font-size: 14px; }
     .body[data-kind="status"] { color: #9a9ca3; }
     .body[data-kind="notice"] { color: #f0b860; }
+    .foot { padding: 0 12px 12px; }
+    .action {
+      all: unset; cursor: pointer; box-sizing: border-box; padding: 4px 10px; border-radius: 6px;
+      border: 1px solid #2e3036; color: #e6e7ea; font-size: 12px;
+    }
+    .action:hover, .action:focus-visible { background: #2a2c31; }
   `;
 
   let selecting = false;
   let hoverTarget = null;
-  let bubbleTarget = null;
+  let anchor = null;
+  let current = null;
   let requestId = 0;
+  let dragEnabled = true;
+  let pointerDown = null;
+  let unsupportedNoticeShown = false;
+  const replacements = [];
 
   const host = document.createElement('div');
   host.id = 'selective-translate-root';
@@ -86,9 +104,15 @@
   closeButton.addEventListener('click', closeBubble);
   body.setAttribute('role', 'status');
   body.setAttribute('aria-live', 'polite');
-  head.append(el('span', 'title', '번역 · 영어 → 한국어'), closeButton);
-  bubble.append(head, body);
-  outline.hidden = hint.hidden = bubble.hidden = true;
+  const title = el('span', 'title', '번역');
+  const foot = el('div', 'foot');
+  const actionButton = el('button', 'action');
+  actionButton.type = 'button';
+  actionButton.addEventListener('click', onAction);
+  foot.append(actionButton);
+  head.append(title, closeButton);
+  bubble.append(head, body, foot);
+  outline.hidden = hint.hidden = bubble.hidden = foot.hidden = true;
   root.append(outline, hint, bubble);
 
   // 화면 밖으로 밀거나 1px로 잘라 숨기는 방식(sr-only 등)
@@ -111,20 +135,43 @@
     return true;
   }
 
-  function visibleText(block) {
+  function blockOf(element) {
+    let node = element;
+    while (node.parentElement && /^(inline|contents)/.test(window.getComputedStyle(node).display || 'inline')) {
+      node = node.parentElement;
+    }
+    return node;
+  }
+
+  // 번역 대상 텍스트와, 원문 교체에 쓸 텍스트 노드 구간을 함께 모은다.
+  function collect(rootNode, boundary, range) {
     const { SHOW_TEXT, SHOW_ELEMENT } = window.NodeFilter;
-    const walker = document.createTreeWalker(block, SHOW_TEXT | SHOW_ELEMENT);
+    const walker = document.createTreeWalker(rootNode, SHOW_TEXT | SHOW_ELEMENT);
+    const segments = [];
     let text = '';
+    let lastBlock = null;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (range && !range.intersectsNode(node)) continue;
       if (node.nodeType === 1) {
-        if (node.tagName === 'BR' && isVisible(node, block)) text += ' ';
+        if (node.tagName === 'BR' && isVisible(node, boundary)) text += ' ';
         continue;
       }
       const parent = node.parentElement;
-      if (!parent || parent.closest(EXCLUDED_SELECTOR) || !isVisible(parent, block)) continue;
-      text += node.nodeValue;
+      if (!parent || parent.closest(EXCLUDED_SELECTOR) || !isVisible(parent, boundary)) continue;
+      const start = range && node === range.startContainer ? range.startOffset : 0;
+      const end = range && node === range.endContainer ? range.endOffset : node.nodeValue.length;
+      if (end <= start) continue;
+      const block = blockOf(parent);
+      if (lastBlock && block !== lastBlock) text += ' ';
+      lastBlock = block;
+      text += node.nodeValue.slice(start, end);
+      segments.push({ node, start, end, value: node.nodeValue });
     }
-    return text.replace(/\s+/g, ' ').trim();
+    return { text: text.replace(/\s+/g, ' ').trim(), segments };
+  }
+
+  function visibleText(block) {
+    return collect(block, block).text;
   }
 
   function hasOwnText(element) {
@@ -135,8 +182,7 @@
     if (!node || node.nodeType !== 1 || node.closest(EXCLUDED_SELECTOR)) return null;
     const block = node.closest(BLOCK_SELECTOR) || (hasOwnText(node) ? node : null);
     if (!block || block === document.body || block === document.documentElement) return null;
-    const text = visibleText(block);
-    return text ? { block, text } : null;
+    return visibleText(block) ? block : null;
   }
 
   function placeOutline() {
@@ -153,8 +199,8 @@
   }
 
   function placeBubble() {
-    if (!bubbleTarget) return;
-    const rect = bubbleTarget.getBoundingClientRect();
+    if (!anchor) return;
+    const rect = anchor();
     const viewport = window.innerWidth;
     const needed = BUBBLE_WIDTH + GAP + EDGE;
     let left;
@@ -188,25 +234,99 @@
     }
   }
 
+  function pairLabel() {
+    return `${LANGUAGE_NAMES[current.source]} → ${LANGUAGE_NAMES[current.target]}`;
+  }
+
+  function renderResult() {
+    const replaced = !!current.replacement;
+    title.textContent = replaced ? `원문 · ${LANGUAGE_NAMES[current.source]}` : `번역 · ${pairLabel()}`;
+    actionButton.textContent = replaced ? '원문으로 되돌리기' : '원문 교체';
+    foot.hidden = false;
+    setBody('translation', replaced ? current.text : current.translation);
+  }
+
+  function showNotice(text) {
+    foot.hidden = true;
+    setBody('notice', text);
+  }
+
   function showResult(result) {
     if (result.ok) {
-      setBody('translation', result.text);
+      current.translation = result.text;
+      renderResult();
     } else if (result.reason === 'unsupported') {
-      setBody('notice', '이 페이지에서는 Chrome 내장 번역(Translator API)을 사용할 수 없습니다.\n데스크톱 Chrome 138 이상과 HTTPS 페이지가 필요합니다. 원문은 그대로 유지됩니다.');
+      showNotice('이 페이지에서는 Chrome 내장 번역(Translator API)을 사용할 수 없습니다.\n데스크톱 Chrome 138 이상과 HTTPS 페이지가 필요합니다. 원문은 그대로 유지됩니다.');
     } else if (result.reason === 'pair-unavailable') {
-      setBody('notice', '이 기기에서는 영어 → 한국어 내장 번역을 사용할 수 없습니다.\n원문은 그대로 유지됩니다.');
+      showNotice(`이 기기에서는 ${pairLabel()} 내장 번역을 사용할 수 없습니다.\n원문은 그대로 유지됩니다.`);
     } else {
-      setBody('notice', `번역하지 못했습니다. 원문은 그대로 유지됩니다.\n${result.message || ''}`.trim());
+      showNotice(`번역하지 못했습니다. 원문은 그대로 유지됩니다.\n${result.message || ''}`.trim());
     }
   }
 
-  async function translateTarget({ block, text }) {
-    const id = ++requestId;
-    bubbleTarget = block;
-    setBody('status', '번역 준비 중…');
+  function rangeRect(startNode, start, endNode, end, fallback) {
+    const range = document.createRange();
+    try {
+      range.setStart(startNode, Math.min(start, startNode.nodeValue.length));
+      range.setEnd(endNode, Math.min(end, endNode.nodeValue.length));
+    } catch {
+      return fallback.getBoundingClientRect();
+    }
+    if (typeof range.getBoundingClientRect !== 'function') return fallback.getBoundingClientRect();
+    const rect = range.getBoundingClientRect();
+    return rect.width || rect.height ? rect : fallback.getBoundingClientRect();
+  }
+
+  function anchorOf(item) {
+    if (item.block) return () => item.block.getBoundingClientRect();
+    const first = item.segments[0];
+    const last = item.segments[item.segments.length - 1];
+    const fallback = first.node.parentElement || document.documentElement;
+    if (item.replacement) {
+      const { start, length } = item.replacement;
+      return () => rangeRect(first.node, start, first.node, start + length, fallback);
+    }
+    return () => rangeRect(first.node, first.start, last.node, last.end, fallback);
+  }
+
+  function openBubble(item) {
+    current = item;
+    anchor = anchorOf(item);
+    if (!host.isConnected) document.documentElement.append(host);
     bubble.hidden = false;
-    placeBubble();
-    const result = await globalThis.SelectiveTranslateEngine.translate(text, {
+  }
+
+  // item: { kind: 'paragraph' | 'drag', block?, segments, text }
+  async function translateItem(item) {
+    const id = ++requestId;
+    const engine = globalThis.SelectiveTranslateEngine;
+    const quiet = item.kind === 'drag';
+    if (!engine.supported()) {
+      if (quiet && unsupportedNoticeShown) return;
+      unsupportedNoticeShown = true;
+      openBubble(item);
+      title.textContent = '번역';
+      showResult({ ok: false, reason: 'unsupported' });
+      return;
+    }
+    const source = await engine.detect(item.text);
+    if (id !== requestId) return;
+    if (!source) {
+      if (quiet) return;
+      openBubble(item);
+      title.textContent = '번역';
+      showNotice('영어와 한국어 텍스트만 번역할 수 있습니다. 원문은 그대로 유지됩니다.');
+      return;
+    }
+    item.source = source;
+    item.target = source === 'ko' ? 'en' : 'ko';
+    openBubble(item);
+    title.textContent = `번역 · ${pairLabel()}`;
+    foot.hidden = true;
+    setBody('status', '번역 준비 중…');
+    const result = await engine.translate(item.text, {
+      source: item.source,
+      target: item.target,
       onStatus: (status) => {
         if (id === requestId) showStatus(status);
       },
@@ -216,16 +336,125 @@
 
   function closeBubble() {
     requestId += 1;
-    bubbleTarget = null;
+    anchor = null;
+    current = null;
     bubble.hidden = true;
+  }
+
+  // 요소 구조는 그대로 두고 텍스트 노드의 글자만 바꾼다. 원래 값을 보관해 그대로 되돌린다.
+  function replaceOriginal(item) {
+    const { segments } = item;
+    const intact = segments.every(({ node, value }) => node.isConnected && node.nodeValue === value);
+    if (!intact) return '페이지 내용이 바뀌어 원문을 교체할 수 없습니다. 다시 선택해 주세요.';
+    const busy = segments.some(({ node }) => replacements.some((entry) => entry.records.some((r) => r.node === node)));
+    if (busy) return '이미 교체된 부분이 포함되어 있습니다. 먼저 원문으로 되돌려 주세요.';
+
+    const first = segments[0];
+    const last = segments[segments.length - 1];
+    const lead = first.value.slice(first.start, first.end).match(/^\s*/)[0];
+    const trail = last.value.slice(last.start, last.end).match(/\s*$/)[0];
+    const records = segments.map(({ node, value }) => ({ node, value }));
+    segments.forEach(({ node, start, end, value }, index) => {
+      const inserted = index === 0 ? lead + item.translation : '';
+      const tail = index === segments.length - 1 ? trail : '';
+      node.nodeValue = value.slice(0, start) + inserted + tail + value.slice(end);
+    });
+    item.replacement = { records, start: first.start + lead.length, length: item.translation.length };
+    item.block = null;
+    replacements.push({ item, records });
+    if (item.kind === 'drag') window.getSelection().removeAllRanges();
+    return null;
+  }
+
+  function restoreOriginal(item) {
+    for (const { node, value } of item.replacement.records) node.nodeValue = value;
+    const index = replacements.findIndex((entry) => entry.item === item);
+    if (index >= 0) replacements.splice(index, 1);
+    item.replacement = null;
+  }
+
+  function onAction() {
+    if (!current || !current.translation) return;
+    if (current.replacement) {
+      restoreOriginal(current);
+    } else {
+      const problem = replaceOriginal(current);
+      if (problem) {
+        showNotice(problem);
+        return;
+      }
+    }
+    anchor = anchorOf(current);
+    renderResult();
+  }
+
+  function replacementAt(x, y) {
+    return replacements.find(({ item }) => {
+      const { node } = item.segments[0];
+      const { start, length } = item.replacement;
+      if (!node.isConnected) return false;
+      const range = document.createRange();
+      try {
+        range.setStart(node, start);
+        range.setEnd(node, start + length);
+      } catch {
+        return false;
+      }
+      const rects = typeof range.getClientRects === 'function' ? Array.from(range.getClientRects()) : [];
+      return rects.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+    });
+  }
+
+  function dragItem() {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+    const range = selection.getRangeAt(0);
+    const container = range.commonAncestorContainer;
+    const element = container.nodeType === 1 ? container : container.parentElement;
+    if (!element || element.closest(EDITABLE_SELECTOR) || host.contains(element)) return null;
+    const { text, segments } = collect(element, document.body, range);
+    if (!segments.length || text.length < MIN_DRAG_LENGTH || text.length > MAX_DRAG_LENGTH) return null;
+    return { kind: 'drag', segments, text };
+  }
+
+  function onMouseDown(event) {
+    if (event.button !== 0 || fromOwnUi(event)) {
+      pointerDown = null;
+      return;
+    }
+    pointerDown = { x: event.clientX, y: event.clientY, target: event.target };
+    if (!bubble.hidden) closeBubble();
+  }
+
+  function onMouseUp(event) {
+    const down = pointerDown;
+    pointerDown = null;
+    if (!down || selecting || event.button !== 0 || fromOwnUi(event)) return;
+    const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y) > DRAG_DISTANCE;
+    const { clientX, clientY, detail } = event;
+    // 클릭으로 선택이 풀리는 경우를 반영하려고 selection 갱신 뒤에 읽는다.
+    setTimeout(() => {
+      if (!moved && detail < 2) {
+        const entry = replacementAt(clientX, clientY);
+        if (entry) {
+          requestId += 1;
+          openBubble(entry.item);
+          renderResult();
+        }
+        return;
+      }
+      if (!dragEnabled || selecting) return;
+      if (down.target && down.target.closest && down.target.closest(EDITABLE_SELECTOR)) return;
+      const item = dragItem();
+      if (item) translateItem(item);
+    }, 0);
   }
 
   const fromOwnUi = (event) => event.composedPath().includes(host);
 
   function onMouseMove(event) {
     if (fromOwnUi(event)) return;
-    const picked = pickTarget(event.target);
-    hoverTarget = picked ? picked.block : null;
+    hoverTarget = pickTarget(event.target);
     placeOutline();
   }
 
@@ -233,10 +462,10 @@
     if (fromOwnUi(event)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const picked = pickTarget(event.target);
-    if (!picked) return;
+    const block = pickTarget(event.target);
+    if (!block) return;
     stop();
-    translateTarget(picked);
+    translateItem({ kind: 'paragraph', block, ...collect(block, block) });
   }
 
   function onKeyDown(event) {
@@ -259,6 +488,7 @@
   function start() {
     if (selecting) return;
     selecting = true;
+    if (current && current.kind === 'drag') closeBubble();
     if (!host.isConnected) document.documentElement.append(host);
     hint.hidden = false;
     document.addEventListener('mousemove', onMouseMove, true);
@@ -274,15 +504,34 @@
     document.removeEventListener('click', onClick, true);
   }
 
+  function setDragEnabled(value) {
+    dragEnabled = value !== false;
+    if (!dragEnabled && current && current.kind === 'drag' && !current.replacement) closeBubble();
+  }
+
   document.addEventListener('keydown', onKeyDown, true);
+  document.addEventListener('mousedown', onMouseDown, true);
+  document.addEventListener('mouseup', onMouseUp, true);
   window.addEventListener('scroll', onViewportChange, true);
   window.addEventListener('resize', onViewportChange);
 
-  globalThis.__selectiveTranslate = {
-    start,
-    stop,
-    closeBubble,
-    toggle: () => (selecting ? stop() : start()),
-  };
-  start();
+  const toggle = () => (selecting ? stop() : start());
+  const extension = globalThis.chrome;
+  if (extension && extension.runtime && extension.runtime.id) {
+    try {
+      extension.storage.local.get('dragEnabled').then((stored) => setDragEnabled(stored.dragEnabled));
+      extension.storage.onChanged.addListener((changes, area) => {
+        if (area === 'local' && changes.dragEnabled) setDragEnabled(changes.dragEnabled.newValue);
+      });
+      extension.runtime.onMessage.addListener((message, sender, respond) => {
+        if (!message || message.type !== 'toggle-paragraph-mode') return;
+        toggle();
+        respond({ ok: true });
+      });
+    } catch (error) {
+      console.warn('Selective Translate: 확장 연결을 사용할 수 없습니다.', error);
+    }
+  }
+
+  globalThis.__selectiveTranslate = { version: 2, start, stop, closeBubble, toggle, setDragEnabled };
 })();
