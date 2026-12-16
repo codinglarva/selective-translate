@@ -9,14 +9,14 @@
   const BLOCK_SELECTOR = 'p, li, blockquote, h1, h2, h3, h4, h5, h6, dd, dt, figcaption, td, th';
   const EXCLUDED_SELECTOR =
     'button, input, textarea, select, option, pre, script, style, noscript, ' +
-    '[contenteditable=""], [contenteditable="true"], [hidden], [aria-hidden="true"]';
+    '[contenteditable]:not([contenteditable="false"]), [hidden], [aria-hidden="true"]';
   const BUBBLE_WIDTH = 320;
   const GAP = 12;
   const EDGE = 8;
   const MIN_DRAG_LENGTH = 2;
   const MAX_DRAG_LENGTH = 5000;
   const DRAG_DISTANCE = 3;
-  const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
+  const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
   const LANGUAGE_NAMES = { en: '영어', ko: '한국어' };
 
   const STYLES = `
@@ -70,6 +70,7 @@
   let requestId = 0;
   let dragEnabled = true;
   let pointerDown = null;
+  let lastGestureMoved = false;
   let unsupportedNoticeShown = false;
   const replacements = [];
 
@@ -125,8 +126,11 @@
   }
 
   function isVisible(element, boundary) {
-    if (typeof element.checkVisibility === 'function') {
-      if (!element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    // display: contents 요소는 상자가 없어 checkVisibility가 항상 false이므로 상자가 있는 조상으로 판단한다.
+    let box = element;
+    while (box.parentElement && window.getComputedStyle(box).display === 'contents') box = box.parentElement;
+    if (typeof box.checkVisibility === 'function') {
+      if (!box.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
     }
     if (window.getComputedStyle(element).visibility === 'hidden') return false;
     for (let node = element; node && node !== boundary; node = node.parentElement) {
@@ -143,31 +147,61 @@
     return node;
   }
 
-  // 번역 대상 텍스트와, 원문 교체에 쓸 텍스트 노드 구간을 함께 모은다.
+  const isEditable = (element) => !!element && (element.isContentEditable || !!element.closest(EDITABLE_SELECTOR));
+  const sliceOf = (segment) => segment.value.slice(segment.start, segment.end);
+  const isBlank = (text) => !text.trim();
+
+  // 번역 대상 텍스트를 문단(블록) 단위 그룹으로 모은다. 각 그룹은 원문 교체에 쓸 텍스트 노드 구간을 가진다.
+  // 문장 중간의 버튼 글자는 문맥(context)으로만 번역기에 넘기고, 버튼 자체는 바꾸지 않는다.
   function collect(rootNode, boundary, range) {
     const { SHOW_TEXT, SHOW_ELEMENT } = window.NodeFilter;
     const walker = document.createTreeWalker(rootNode, SHOW_TEXT | SHOW_ELEMENT);
-    const segments = [];
-    let text = '';
-    let lastBlock = null;
+    const groups = [];
+    let group = null;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (range && !range.intersectsNode(node)) continue;
       if (node.nodeType === 1) {
-        if (node.tagName === 'BR' && isVisible(node, boundary)) text += ' ';
+        if (node.tagName === 'BR' && group && isVisible(node, boundary)) group.parts.push(' ');
         continue;
       }
       const parent = node.parentElement;
-      if (!parent || parent.closest(EXCLUDED_SELECTOR) || !isVisible(parent, boundary)) continue;
+      if (!parent) continue;
+      const excluded = parent.closest(EXCLUDED_SELECTOR) || (parent.isContentEditable ? parent : null);
+      const context =
+        !!excluded &&
+        excluded.tagName === 'BUTTON' &&
+        !(excluded.parentElement && excluded.parentElement.closest(EXCLUDED_SELECTOR));
+      if ((excluded && !context) || !isVisible(parent, boundary)) continue;
       const start = range && node === range.startContainer ? range.startOffset : 0;
       const end = range && node === range.endContainer ? range.endOffset : node.nodeValue.length;
       if (end <= start) continue;
       const block = blockOf(parent);
-      if (lastBlock && block !== lastBlock) text += ' ';
-      lastBlock = block;
-      text += node.nodeValue.slice(start, end);
-      segments.push({ node, start, end, value: node.nodeValue });
+      if (!group || group.block !== block) {
+        group = { block, parts: [] };
+        groups.push(group);
+      }
+      group.parts.push({ node, start, end, value: node.nodeValue, context });
     }
-    return { text: text.replace(/\s+/g, ' ').trim(), segments };
+    const kept = [];
+    for (const { block, parts } of groups) {
+      const translatable = (part) => typeof part !== 'string' && !part.context && !isBlank(sliceOf(part));
+      const first = parts.findIndex(translatable);
+      if (first < 0) continue;
+      const last = parts.length - 1 - [...parts].reverse().findIndex(translatable);
+      const inner = parts.filter((part, index) => typeof part === 'string' || !part.context || (index > first && index < last));
+      const text = inner
+        .map((part) => (typeof part === 'string' ? part : sliceOf(part)))
+        .join('')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const segments = inner.filter((part) => typeof part !== 'string');
+      kept.push({ block, text, segments });
+    }
+    return {
+      text: kept.map((entry) => entry.text).join('\n'),
+      groups: kept,
+      segments: kept.flatMap((entry) => entry.segments.filter((segment) => !segment.context)),
+    };
   }
 
   function visibleText(block) {
@@ -282,9 +316,11 @@
     const first = item.segments[0];
     const last = item.segments[item.segments.length - 1];
     const fallback = first.node.parentElement || document.documentElement;
-    if (item.replacement) {
-      const { start, length } = item.replacement;
-      return () => rangeRect(first.node, start, first.node, start + length, fallback);
+    if (item.replacement && item.replacement.spans.length) {
+      const { spans } = item.replacement;
+      const from = spans[0];
+      const to = spans[spans.length - 1];
+      return () => rangeRect(from.node, from.start, to.node, to.start + to.length, fallback);
     }
     return () => rangeRect(first.node, first.start, last.node, last.end, fallback);
   }
@@ -324,14 +360,23 @@
     title.textContent = `번역 · ${pairLabel()}`;
     foot.hidden = true;
     setBody('status', '번역 준비 중…');
-    const result = await engine.translate(item.text, {
-      source: item.source,
-      target: item.target,
-      onStatus: (status) => {
-        if (id === requestId) showStatus(status);
-      },
-    });
-    if (id === requestId) showResult(result);
+    // 문단마다 따로 번역해, 교체할 때 번역문이 원래 문단에 들어가게 한다.
+    for (const group of item.groups) {
+      const result = await engine.translate(group.text, {
+        source: item.source,
+        target: item.target,
+        onStatus: (status) => {
+          if (id === requestId) showStatus(status);
+        },
+      });
+      if (id !== requestId) return;
+      if (!result.ok) {
+        showResult(result);
+        return;
+      }
+      group.translation = result.text;
+    }
+    showResult({ ok: true, text: item.groups.map((group) => group.translation).join('\n') });
   }
 
   function closeBubble() {
@@ -341,68 +386,225 @@
     bubble.hidden = true;
   }
 
+  // 서식이 걸린 조각(굵은 글씨·링크)이나 문맥용 버튼 글자를 따로 번역한 결과. 실패하면 null.
+  async function translatePiece(segment, item) {
+    const source = sliceOf(segment).replace(/\s+/g, ' ').trim();
+    const result = await globalThis.SelectiveTranslateEngine.translate(source, {
+      source: item.source,
+      target: item.target,
+    });
+    if (!result.ok) return null;
+    const text = result.text.trim();
+    return /[.!?。]$/.test(source) ? text : text.replace(/[.。]+$/, '');
+  }
+
+  // 그룹의 각 텍스트 구간에 넣을 글자를 정한다(Map: segment → 새 글자). 번역 실패 시 null.
+  // 1) 문단 전체 번역문 안에서 서식 조각의 번역을 순서대로 찾아 그 자리에 서식을 유지한다.
+  // 2) 찾지 못하면 조각마다 따로 번역한 결과를 넣는다(서식 유지 우선).
+  // 문장 번역(text) 안에서 서식 조각의 번역(piece)이 놓인 자리를 찾는다.
+  // 그대로 없으면 조각 번역과 겹치는 가장 긴 부분(절반 이상)을 그 자리로 본다. 예: "우리의 도움말 센터" → "도움말 센터"
+  // 같은 표현이 남은 서식 조각 수(wanted)보다 많이 나오면 자리를 알 수 없으므로 null을 돌려준다.
+  function locate(text, piece, from, wanted) {
+    const count = (needle) => text.slice(from).split(needle).length - 1;
+    if (text.indexOf(piece, from) >= 0) {
+      return count(piece) > wanted ? null : { at: text.indexOf(piece, from), length: piece.length };
+    }
+    const least = Math.max(2, Math.ceil(piece.length / 2));
+    // 낱말 중간에서 시작하는 자리는 다른 낱말의 일부일 수 있어 받지 않는다(한국어 조사 때문에 끝은 따지지 않는다).
+    const atWordStart = (at) => at === 0 || !/[\p{L}\p{N}]/u.test(text[at - 1]);
+    // 영어처럼 띄어 쓰는 글자에서는 낱말 끝도 맞아야 한다. 예: "year"의 "ar"가 "arrived" 앞에 붙지 않게 한다.
+    const latin = /[a-z0-9]/i;
+    const splitsWord = (end) => end < text.length && latin.test(text[end - 1]) && latin.test(text[end]);
+    for (let length = piece.length - 1; length >= least; length -= 1) {
+      const hits = new Set();
+      for (let start = 0; start + length <= piece.length; start += 1) {
+        const part = piece.slice(start, start + length);
+        if (part !== part.trim()) continue;
+        for (let at = text.indexOf(part, from); at >= 0; at = text.indexOf(part, at + 1)) {
+          if (atWordStart(at) && !splitsWord(at + length)) hits.add(at);
+        }
+      }
+      // 같은 길이로 겹치는 자리가 둘 이상이면 어느 쪽인지 알 수 없다.
+      if (hits.size > 1) return null;
+      if (hits.size === 1) return { at: [...hits][0], length };
+    }
+    return null;
+  }
+
+  async function layoutGroup(group, item) {
+    const whole = group.translation.trim();
+    const editable = group.segments.filter((segment) => !segment.context);
+    const solid = editable.filter((segment) => !isBlank(sliceOf(segment)));
+    const layout = new Map(editable.map((segment) => [segment, '']));
+    if (solid.length === 1 && editable.length === group.segments.length) {
+      layout.set(solid[0], whole);
+      return layout;
+    }
+
+    const weights = new Map();
+    for (const segment of solid) {
+      const parent = segment.node.parentElement;
+      weights.set(parent, (weights.get(parent) || 0) + sliceOf(segment).trim().length);
+    }
+    // 바탕 글자: 다른 조각을 모두 감싸는 요소의 글자. 없으면 글자가 가장 많은 요소로 본다.
+    const parents = [...weights.keys()];
+    const base =
+      parents.find((parent) => parents.every((other) => parent.contains(other))) ||
+      [...weights].reduce((best, entry) => (entry[1] > best[1] ? entry : best))[0];
+    const isAnchor = (segment) =>
+      segment.context || (!isBlank(sliceOf(segment)) && segment.node.parentElement !== base);
+
+    const pieces = new Map();
+    for (const segment of group.segments) {
+      if (!isAnchor(segment)) continue;
+      const piece = await translatePiece(segment, item);
+      if (piece === null) return null;
+      pieces.set(segment, piece);
+    }
+
+    const lower = whole.toLowerCase().length === whole.length ? whole.toLowerCase() : whole;
+    let matched = true;
+    let position = 0;
+    let slots = [];
+    let previous = null;
+    let carry = '';
+    const fillGap = (gap) => {
+      const slot = slots.find((segment) => !isBlank(sliceOf(segment))) || slots[0];
+      slots = [];
+      // 넣을 일반 글자 자리가 없으면(선택이 서식 조각에서 시작하거나 끝난 경우) 이웃한 서식 조각에 붙인다.
+      if (slot) layout.set(slot, gap);
+      else if (gap && previous && !previous.context) layout.set(previous, layout.get(previous) + gap);
+      else if (gap.trim()) carry = gap;
+      return true;
+    };
+    for (const segment of group.segments) {
+      if (!isAnchor(segment)) {
+        slots.push(segment);
+        continue;
+      }
+      const piece = pieces.get(segment);
+      const rest = group.segments.slice(group.segments.indexOf(segment));
+      const wanted = rest.filter((other) => isAnchor(other) && pieces.get(other) === piece).length;
+      const found = piece ? locate(lower, piece.toLowerCase(), position, wanted) : null;
+      if (!found || !fillGap(whole.slice(position, found.at))) {
+        matched = false;
+        break;
+      }
+      if (carry && segment.context) {
+        matched = false;
+        break;
+      }
+      if (!segment.context) layout.set(segment, carry + whole.slice(found.at, found.at + found.length));
+      carry = '';
+      position = found.at + found.length;
+      previous = segment;
+    }
+    if (matched && fillGap(whole.slice(position)) && !carry) return layout;
+
+    // 서식 자리를 찾지 못하면 서식보다 문장을 우선한다: 문장 번역을 바탕 글자 자리에 넣고 나머지는 비운다.
+    for (const segment of editable) layout.set(segment, '');
+    const slot = solid.find((segment) => !isAnchor(segment)) || solid[0];
+    // 뒤에 버튼이 남아 있으면 번역문과 버튼이 붙지 않게 원래 있던 공백을 둔다.
+    const beforeButton = group.segments.slice(group.segments.indexOf(slot) + 1).some((segment) => segment.context);
+    layout.set(slot, whole + (beforeButton ? sliceOf(slot).match(/\s*$/)[0] : ''));
+    return layout;
+  }
+
+  const isIntact = (item) => item.segments.every(({ node, value }) => node.isConnected && node.nodeValue === value);
+
   // 요소 구조는 그대로 두고 텍스트 노드의 글자만 바꾼다. 원래 값을 보관해 그대로 되돌린다.
-  function replaceOriginal(item) {
-    const { segments } = item;
-    const intact = segments.every(({ node, value }) => node.isConnected && node.nodeValue === value);
-    if (!intact) return '페이지 내용이 바뀌어 원문을 교체할 수 없습니다. 다시 선택해 주세요.';
-    const busy = segments.some(({ node }) => replacements.some((entry) => entry.records.some((r) => r.node === node)));
+  async function replaceOriginal(item) {
+    const changed = '페이지 내용이 바뀌어 원문을 교체할 수 없습니다. 다시 선택해 주세요.';
+    if (!isIntact(item)) return changed;
+    const busy = item.segments.some(({ node }) =>
+      replacements.some((entry) => entry.records.some((record) => record.node === node)),
+    );
     if (busy) return '이미 교체된 부분이 포함되어 있습니다. 먼저 원문으로 되돌려 주세요.';
 
-    const first = segments[0];
-    const last = segments[segments.length - 1];
-    const lead = first.value.slice(first.start, first.end).match(/^\s*/)[0];
-    const trail = last.value.slice(last.start, last.end).match(/\s*$/)[0];
-    const records = segments.map(({ node, value }) => ({ node, value }));
-    segments.forEach(({ node, start, end, value }, index) => {
-      const inserted = index === 0 ? lead + item.translation : '';
-      const tail = index === segments.length - 1 ? trail : '';
-      node.nodeValue = value.slice(0, start) + inserted + tail + value.slice(end);
-    });
-    item.replacement = { records, start: first.start + lead.length, length: item.translation.length };
+    const layouts = [];
+    for (const group of item.groups) {
+      const layout = await layoutGroup(group, item);
+      if (!layout) return '번역하지 못해 원문을 교체할 수 없습니다. 원문은 그대로 유지됩니다.';
+      layouts.push(layout);
+    }
+    if (current !== item) return null;
+    if (!isIntact(item)) return changed;
+
+    const records = [];
+    const spans = [];
+    for (const layout of layouts) {
+      const entries = [...layout];
+      entries.forEach(([segment, content], index) => {
+        const { node, start, end, value } = segment;
+        const original = sliceOf(segment);
+        let inserted = content;
+        if (index === 0 && !/^\s/.test(inserted)) inserted = original.match(/^\s*/)[0] + inserted;
+        if (index === entries.length - 1 && !/\s$/.test(inserted)) inserted += original.match(/\s*$/)[0];
+        const replaced = value.slice(0, start) + inserted + value.slice(end);
+        node.nodeValue = replaced;
+        records.push({ node, value, replaced });
+        const shown = inserted.trim();
+        if (shown) spans.push({ node, start: start + inserted.indexOf(shown), length: shown.length });
+      });
+    }
+    item.replacement = { records, spans };
     item.block = null;
     replacements.push({ item, records });
     if (item.kind === 'drag') window.getSelection().removeAllRanges();
     return null;
   }
 
+  // 교체 뒤에 페이지가 그 글자를 바꿨다면 덮어쓰지 않는다.
   function restoreOriginal(item) {
-    for (const { node, value } of item.replacement.records) node.nodeValue = value;
+    const { records } = item.replacement;
+    // 잠시 떼어진 것뿐이면 돌아올 수 있으므로 기록을 남긴다.
+    const same = ({ node, replaced }) => node.nodeValue === replaced;
+    const changed = !records.every(same);
+    const detached = records.some(({ node }) => !node.isConnected);
+    if (!changed && detached) return '교체한 부분이 지금 페이지에 없어 원문으로 되돌릴 수 없습니다.';
+    // 페이지가 바꾼 글자는 두고, 그대로인 글자만 되돌린다.
+    for (const record of records.filter(same)) record.node.nodeValue = record.value;
     const index = replacements.findIndex((entry) => entry.item === item);
     if (index >= 0) replacements.splice(index, 1);
     item.replacement = null;
+    return changed ? '교체한 뒤 페이지가 바꾼 부분은 원문으로 되돌릴 수 없습니다.' : null;
   }
 
-  function onAction() {
-    if (!current || !current.translation) return;
-    if (current.replacement) {
-      restoreOriginal(current);
-    } else {
-      const problem = replaceOriginal(current);
-      if (problem) {
-        showNotice(problem);
-        return;
-      }
+  async function onAction() {
+    const item = current;
+    if (!item || !item.translation || item.pending) return;
+    item.pending = true;
+    let problem;
+    try {
+      problem = item.replacement ? restoreOriginal(item) : await replaceOriginal(item);
+    } finally {
+      item.pending = false;
     }
-    anchor = anchorOf(current);
+    if (current !== item) return;
+    if (problem) {
+      showNotice(problem);
+      return;
+    }
+    anchor = anchorOf(item);
     renderResult();
   }
 
-  function replacementAt(x, y) {
-    return replacements.find(({ item }) => {
-      const { node } = item.segments[0];
-      const { start, length } = item.replacement;
-      if (!node.isConnected) return false;
-      const range = document.createRange();
-      try {
-        range.setStart(node, start);
-        range.setEnd(node, start + length);
-      } catch {
-        return false;
-      }
-      const rects = typeof range.getClientRects === 'function' ? Array.from(range.getClientRects()) : [];
-      return rects.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
-    });
+  // target: 실제로 클릭된 요소. 교체된 글자를 덮고 있는 다른 요소의 클릭은 제외한다.
+  function replacementAt(x, y, target) {
+    return replacements.find(({ item }) =>
+      item.replacement.spans.some(({ node, start, length }) => {
+        if (!node.isConnected || !target.contains(node)) return false;
+        const range = document.createRange();
+        try {
+          range.setStart(node, start);
+          range.setEnd(node, start + length);
+        } catch {
+          return false;
+        }
+        const rects = typeof range.getClientRects === 'function' ? Array.from(range.getClientRects()) : [];
+        return rects.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+      }),
+    );
   }
 
   function dragItem() {
@@ -411,10 +613,11 @@
     const range = selection.getRangeAt(0);
     const container = range.commonAncestorContainer;
     const element = container.nodeType === 1 ? container : container.parentElement;
-    if (!element || element.closest(EDITABLE_SELECTOR) || host.contains(element)) return null;
-    const { text, segments } = collect(element, document.body, range);
+    if (!element || isEditable(element) || host.contains(element)) return null;
+    const collected = collect(element, document.body, range);
+    const { text, segments } = collected;
     if (!segments.length || text.length < MIN_DRAG_LENGTH || text.length > MAX_DRAG_LENGTH) return null;
-    return { kind: 'drag', segments, text };
+    return { kind: 'drag', ...collected };
   }
 
   function onMouseDown(event) {
@@ -422,6 +625,7 @@
       pointerDown = null;
       return;
     }
+    lastGestureMoved = false;
     pointerDown = { x: event.clientX, y: event.clientY, target: event.target };
     if (!bubble.hidden) closeBubble();
   }
@@ -429,25 +633,31 @@
   function onMouseUp(event) {
     const down = pointerDown;
     pointerDown = null;
+    lastGestureMoved =
+      !!down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > DRAG_DISTANCE;
     if (!down || selecting || event.button !== 0 || fromOwnUi(event)) return;
-    const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y) > DRAG_DISTANCE;
-    const { clientX, clientY, detail } = event;
+    if (!lastGestureMoved && event.detail < 2) return;
     // 클릭으로 선택이 풀리는 경우를 반영하려고 selection 갱신 뒤에 읽는다.
     setTimeout(() => {
-      if (!moved && detail < 2) {
-        const entry = replacementAt(clientX, clientY);
-        if (entry) {
-          requestId += 1;
-          openBubble(entry.item);
-          renderResult();
-        }
-        return;
-      }
       if (!dragEnabled || selecting) return;
-      if (down.target && down.target.closest && down.target.closest(EDITABLE_SELECTOR)) return;
+      if (isEditable(down.target && down.target.closest ? down.target : null)) return;
       const item = dragItem();
       if (item) translateItem(item);
     }, 0);
+  }
+
+  // 교체된 글자를 클릭하면 되돌리기 말풍선을 다시 연다. 링크 안이어도 이동하지 않는다.
+  // Ctrl·Shift 등과 함께 누른 클릭은 페이지 동작을 그대로 둔다.
+  function onReopenClick(event) {
+    if (selecting || event.button !== 0 || lastGestureMoved || fromOwnUi(event)) return;
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const entry = replacementAt(event.clientX, event.clientY, event.target);
+    if (!entry) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    requestId += 1;
+    openBubble(entry.item);
+    renderResult();
   }
 
   const fromOwnUi = (event) => event.composedPath().includes(host);
@@ -462,6 +672,8 @@
     if (fromOwnUi(event)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    // 드래그 끝에 생기는 클릭은 문단 선택으로 보지 않는다.
+    if (lastGestureMoved) return;
     const block = pickTarget(event.target);
     if (!block) return;
     stop();
@@ -488,6 +700,7 @@
   function start() {
     if (selecting) return;
     selecting = true;
+    lastGestureMoved = false;
     if (current && current.kind === 'drag') closeBubble();
     if (!host.isConnected) document.documentElement.append(host);
     hint.hidden = false;
@@ -512,6 +725,7 @@
   document.addEventListener('keydown', onKeyDown, true);
   document.addEventListener('mousedown', onMouseDown, true);
   document.addEventListener('mouseup', onMouseUp, true);
+  document.addEventListener('click', onReopenClick, true);
   window.addEventListener('scroll', onViewportChange, true);
   window.addEventListener('resize', onViewportChange);
 
