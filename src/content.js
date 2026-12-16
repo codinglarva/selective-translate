@@ -501,19 +501,9 @@
     }
     if (matched && fillGap(whole.slice(position)) && !carry) return layout;
 
-    for (const segment of editable) {
-      const original = sliceOf(segment);
-      if (isBlank(original)) {
-        layout.set(segment, original);
-        continue;
-      }
-      if (!pieces.has(segment)) {
-        const piece = await translatePiece(segment, item);
-        if (piece === null) return null;
-        pieces.set(segment, piece);
-      }
-      layout.set(segment, original.match(/^\s*/)[0] + pieces.get(segment) + original.match(/\s*$/)[0]);
-    }
+    // 서식 자리를 찾지 못하면 서식보다 문장을 우선한다: 문장 번역을 바탕 글자 자리에 넣고 나머지는 비운다.
+    for (const segment of editable) layout.set(segment, '');
+    layout.set(solid.find((segment) => !isAnchor(segment)) || solid[0], whole);
     return layout;
   }
 

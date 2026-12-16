@@ -481,7 +481,7 @@ test('교체해도 굵은 글씨와 링크에 해당 번역이 들어가 서식�
   assert.equal(page.window.document.body.innerHTML, before);
 });
 
-test('서식 조각의 번역을 문장 안에서 찾지 못하면 조각마다 따로 번역해 서식을 유지한다', async () => {
+test('서식 조각의 번역을 문장 안에서 찾지 못하면 서식 대신 문장 번역을 넣는다', async () => {
   const page = setup(
     dictionary({
       'Please read the important notice and visit the help center today.':
@@ -497,13 +497,13 @@ test('서식 조각의 번역을 문장 안에서 찾지 못하면 조각마다 
   await clickAction(page);
   assert.equal(
     page.byId('rich').innerHTML,
-    'ko(Please read the) <b>중대 공고</b> ko(and visit the) <a href="https://example.com/help">도움말 센터</a> ko(today.)',
+    '오늘 중요한 공지를 읽고 도움말 센터를 방문하세요.<b></b><a href="https://example.com/help"></a>',
   );
   await clickAction(page);
   assert.equal(page.window.document.body.innerHTML, before);
 });
 
-test('서식 조각의 번역이 문장 안에 두 번 나오면 엉뚱한 곳에 서식을 넣지 않고 조각마다 번역한다', async () => {
+test('서식 조각의 번역이 문장 안에 두 번 나오면 엉뚱한 곳에 서식을 넣지 않고 문장 번역을 넣는다', async () => {
   const page = setup(
     dictionary({
       'Please read the important notice and visit the help center today.':
@@ -517,7 +517,7 @@ test('서식 조각의 번역이 문장 안에 두 번 나오면 엉뚱한 곳�
   await clickAction(page);
   assert.equal(
     page.byId('rich').innerHTML,
-    'ko(Please read the) <b>중요한 공지</b> ko(and visit the) <a href="https://example.com/help">도움말 센터</a> ko(today.)',
+    '중요한 공지를 읽고 도움말 센터 안내에 따라 도움말 센터를 방문하세요.<b></b><a href="https://example.com/help"></a>',
   );
 });
 
@@ -561,8 +561,8 @@ test('겹치는 부분이 다른 낱말의 중간이면 서식 자리로 쓰지 
     page.fire('rich', 'click');
     await tick();
     await clickAction(page);
-    assert.equal(page.byId('rich').querySelector('b').textContent, '중요한 공지', whole);
-    assert.match(page.byId('rich').firstChild.nodeValue, /^ko\(/);
+    assert.equal(page.byId('rich').querySelector('b').textContent, '', whole);
+    assert.equal(page.byId('rich').textContent, whole);
   }
 });
 
@@ -609,9 +609,9 @@ test('영어 번역문에서 부분 일치가 다른 낱말의 앞부분이면 �
   const p = page.window.document.createElement('p');
   p.innerHTML = '우리는 <b>해</b>가 뜨기 전에 도착했습니다.';
   page.window.document.body.appendChild(p);
-  await page.drag(p.firstChild, 0, p.lastChild, 14);
+  await page.drag(p.firstChild, 0, p.lastChild, p.lastChild.nodeValue.length);
   await clickAction(page);
-  assert.equal(p.querySelector('b').textContent, 'Year');
+  assert.equal(p.innerHTML, 'We arrived before sunrise.<b></b>');
 });
 
 test('문장 중간의 버튼 글자는 문맥으로만 번역하고 버튼 자체는 바꾸지 않는다', async () => {
@@ -641,8 +641,8 @@ test('여러 문단을 교체하면 번역문이 각 문단에 들어가고 모�
   const before = body.innerHTML;
   await page.drag(page.byId('multi').firstChild, 0, page.byId('second').firstChild, 9);
   await clickAction(page);
-  assert.equal(page.byId('multi').firstChild.nodeValue, 'ko(Apples are) ');
-  assert.equal(page.byId('multi').querySelector('b').textContent, 'ko(red)');
+  assert.equal(page.byId('multi').firstChild.nodeValue, 'ko(Apples are red fruit.)');
+  assert.equal(page.byId('multi').querySelector('b').textContent, '');
   assert.equal(page.byId('second').textContent, 'ko(They grow) on trees.');
   await clickAction(page);
   assert.equal(body.innerHTML, before);
