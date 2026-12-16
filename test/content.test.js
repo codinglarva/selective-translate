@@ -322,6 +322,19 @@ test('말풍선 너비는 글 길이를 따르고, 옆자리가 좁으면 줄여
   assert.equal(page.bubble.style.left, '200px');
 });
 
+test('말풍선이 아래·위에 다 들어가지 않으면 원문을 덮지 않게 높이를 줄인다', async () => {
+  const page = setup(async () => ({ ok: true, text: '번역' }));
+  const target = page.byId('target');
+  target.getBoundingClientRect = () => ({ top: 100, bottom: 500, left: 0, right: 1024, width: 1024, height: 400 });
+  Object.defineProperty(page.bubble, 'offsetHeight', {
+    get: () => Math.min(450, parseFloat(page.bubble.style.maxHeight) || Infinity),
+  });
+  page.fire('target', 'click');
+  await tick();
+  assert.equal(page.bubble.style.maxHeight, `${768 - 500 - 12 - 8}px`);
+  assert.equal(page.bubble.style.top, `${500 + 12}px`);
+});
+
 test('모서리를 끌면 말풍선 크기가 바뀌어 저장되고, 더블클릭하면 자동 크기로 돌아간다', async () => {
   const stored = {};
   const listeners = [];
@@ -374,7 +387,13 @@ test('모서리를 끌면 말풍선 크기가 바뀌어 저장되고, 더블클�
     page.mouse(page.byId('second'), 'mousemove', { clientX: 0, clientY: 0 });
     page.mouse(page.byId('second'), 'mouseup', { clientX: 0, clientY: 0 });
     await tick();
-    assert.deepEqual(stored.bubbleSize, { width: 160, height: 80 });
+    assert.deepEqual(stored.bubbleSize, { width: 160, height: 130 });
+
+    // 저장 알림이 같은 크기로 돌아와도 말풍선을 옮기지 않는다.
+    const left = page.bubble.style.left;
+    target.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 0, right: 500, width: 500, height: 60 });
+    listeners.forEach((listener) => listener({ bubbleSize: { newValue: { width: 160, height: 130 } } }, 'local'));
+    assert.equal(page.bubble.style.left, left);
 
     page.mouse(page.grip, 'dblclick');
     assert.equal(page.bubble.style.width, '');

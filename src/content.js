@@ -13,7 +13,8 @@
   const SIDE_WIDTH = 320;
   const MAX_WIDTH = 560;
   const MIN_WIDTH = 160;
-  const MIN_HEIGHT = 80;
+  const MIN_HEIGHT = 130;
+  const MIN_AUTO_HEIGHT = 120;
   const GAP = 12;
   const EDGE = 8;
   const MIN_DRAG_LENGTH = 2;
@@ -41,12 +42,12 @@
     }
     .bubble {
       width: max-content; min-width: ${MIN_WIDTH}px; max-width: ${MAX_WIDTH}px; max-height: 60vh;
-      display: flex; flex-direction: column; border-radius: 10px;
+      display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
       background: #16171a; color: #e6e7ea; border: 1px solid #2e3036;
       box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
     }
     .head {
-      display: flex; align-items: center; justify-content: space-between;
+      flex: none; display: flex; align-items: center; justify-content: space-between;
       padding: 8px 8px 8px 12px; border-bottom: 1px solid #2e3036;
       color: #9a9ca3; font-size: 12px;
     }
@@ -60,18 +61,18 @@
       white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px;
     }
     .para + .para { margin-top: 10px; }
-    .para[data-role="heading"] { font-weight: 600; font-size: 15px; }
+    .para[data-role="heading"] { font-weight: 700; font-size: 16px; }
     .para[data-role="item"] { position: relative; padding-left: 14px; }
     .para[data-role="item"]::before { content: "•"; position: absolute; left: 2px; color: #9a9ca3; }
     .para[data-role="item"] + .para[data-role="item"] { margin-top: 4px; }
     .grip {
       position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize;
       border-bottom-right-radius: 10px;
-      background: linear-gradient(135deg, transparent 50%, #4a4d55 50%, #4a4d55 60%, transparent 60%, transparent 70%, #4a4d55 70%, #4a4d55 80%, transparent 80%);
+      background: linear-gradient(135deg, transparent 50%, #8b8e97 50%, #8b8e97 60%, transparent 60%, transparent 70%, #8b8e97 70%, #8b8e97 80%, transparent 80%);
     }
     .body[data-kind="status"] { color: #9a9ca3; }
     .body[data-kind="notice"] { color: #f0b860; }
-    .foot { padding: 0 12px 12px; }
+    .foot { flex: none; padding: 8px 12px 12px; }
     .action {
       all: unset; cursor: pointer; box-sizing: border-box; padding: 4px 10px; border-radius: 6px;
       border: 1px solid #2e3036; color: #e6e7ea; font-size: 12px;
@@ -263,12 +264,12 @@
   function placeBubble() {
     if (!anchor) return;
     const rect = anchor();
-    const viewport = window.innerWidth;
+    const { viewport, viewportHeight } = viewportSize();
     const widest = viewport - EDGE * 2;
     const limit = Math.min(MAX_WIDTH, widest);
     if (manualSize) {
       bubble.style.width = `${Math.min(manualSize.width, widest)}px`;
-      bubble.style.height = `${Math.min(manualSize.height, window.innerHeight - EDGE * 2)}px`;
+      bubble.style.height = `${Math.min(manualSize.height, viewportHeight - EDGE * 2)}px`;
       bubble.style.maxWidth = bubble.style.maxHeight = 'none';
     } else {
       bubble.style.width = bubble.style.height = bubble.style.maxHeight = '';
@@ -292,12 +293,26 @@
       left = rect.left - GAP - width;
     } else {
       left = Math.max(EDGE, Math.min(rect.left, viewport - width - EDGE));
-      top = rect.bottom + GAP;
-      if (top + bubble.offsetHeight > window.innerHeight) top = rect.top - GAP - bubble.offsetHeight;
+      const below = viewportHeight - rect.bottom - GAP - EDGE;
+      const above = rect.top - GAP - EDGE;
+      // 아래·위 어디에도 다 들어가지 않으면 원문을 덮지 않게 넓은 쪽 높이로 줄인다(본문은 안에서 스크롤).
+      const space = Math.max(below, above);
+      if (!manualSize && bubble.offsetHeight > space && space >= MIN_AUTO_HEIGHT) bubble.style.maxHeight = `${space}px`;
+      const height = bubble.offsetHeight;
+      top = height <= below || below >= above ? rect.bottom + GAP : rect.top - GAP - height;
     }
-    top = Math.max(EDGE, Math.min(top, window.innerHeight - bubble.offsetHeight - EDGE));
+    top = Math.max(EDGE, Math.min(top, viewportHeight - bubble.offsetHeight - EDGE));
     bubble.style.left = `${left}px`;
     bubble.style.top = `${top}px`;
+  }
+
+  // 스크롤바를 뺀 화면 크기. 말풍선이 스크롤바 밑으로 들어가지 않게 한다.
+  function viewportSize() {
+    const page = document.documentElement;
+    return {
+      viewport: page.clientWidth || window.innerWidth,
+      viewportHeight: page.clientHeight || window.innerHeight,
+    };
   }
 
   function saveSetting(key, value) {
@@ -313,6 +328,8 @@
 
   function setManualSize(size, save) {
     const valid = size && Number.isFinite(size.width) && Number.isFinite(size.height);
+    // 방금 끌어서 정한 크기가 저장 알림으로 되돌아온 것이면 말풍선을 옮기지 않는다.
+    if (valid && manualSize && manualSize.width === size.width && manualSize.height === size.height) return;
     manualSize = valid ? { width: Math.max(MIN_WIDTH, size.width), height: Math.max(MIN_HEIGHT, size.height) } : null;
     if (save) saveSetting('bubbleSize', manualSize);
     if (!bubble.hidden) placeBubble();
@@ -324,13 +341,14 @@
     event.preventDefault();
     const from = { x: event.clientX, y: event.clientY, width: bubble.offsetWidth, height: bubble.offsetHeight };
     const box = bubble.getBoundingClientRect();
+    const { viewport, viewportHeight } = viewportSize();
     resizing = true;
     const onMove = (move) => {
       const width = from.width + move.clientX - from.x;
       const height = from.height + move.clientY - from.y;
       manualSize = {
-        width: Math.max(MIN_WIDTH, Math.min(width, window.innerWidth - box.left - EDGE)),
-        height: Math.max(MIN_HEIGHT, Math.min(height, window.innerHeight - box.top - EDGE)),
+        width: Math.max(MIN_WIDTH, Math.min(width, viewport - box.left - EDGE)),
+        height: Math.max(MIN_HEIGHT, Math.min(height, viewportHeight - box.top - EDGE)),
       };
       bubble.style.width = `${manualSize.width}px`;
       bubble.style.height = `${manualSize.height}px`;
