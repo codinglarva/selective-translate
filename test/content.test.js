@@ -622,6 +622,26 @@ test('교체 뒤 페이지가 그 글자를 바꿨으면 되돌리기로 덮어�
   await clickAction(page);
   assert.equal(text.nodeValue, 'Order has shipped.');
   assert.match(page.body.textContent, /되돌릴 수 없습니다/);
+
+  // 기록이 지워져 새 글자를 다시 번역·교체할 수 있고, 클릭도 가로채지 않는다.
+  stubRects(page, { [text.nodeValue]: 100 });
+  const click = await clickAt(page, page.byId('second'), 105);
+  assert.equal(click.defaultPrevented, false);
+  await page.drag(text, 0, text, 5);
+  await clickAction(page);
+  assert.equal(text.nodeValue, '번역 has shipped.');
+});
+
+test('교체된 글자를 덮고 있는 다른 요소의 클릭은 가로채지 않는다', async () => {
+  const page = idle(async () => ({ ok: true, text: '번역' }));
+  const text = page.byId('second').firstChild;
+  await page.drag(text, 0, text, 4);
+  await clickAction(page);
+  page.mouse(page.byId('title'), 'mousedown');
+  stubRects(page, { [text.nodeValue]: 100 });
+  const covered = await clickAt(page, page.byId('button'), 105);
+  assert.equal(covered.defaultPrevented, false);
+  assert.equal(page.bubble.hidden, true);
 });
 
 test('교체 버튼을 연달아 눌러도 한 번만 교체한다', async () => {

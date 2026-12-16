@@ -522,12 +522,12 @@
   function restoreOriginal(item) {
     const { records } = item.replacement;
     const untouched = records.every(({ node, replaced }) => node.isConnected && node.nodeValue === replaced);
-    if (!untouched) return '교체한 뒤 페이지 내용이 바뀌어 원문으로 되돌릴 수 없습니다.';
-    for (const { node, value } of records) node.nodeValue = value;
+    if (untouched) for (const { node, value } of records) node.nodeValue = value;
+    // 되돌리지 못해도 기록은 지운다. 남겨 두면 페이지의 새 글자를 계속 교체된 것으로 취급한다.
     const index = replacements.findIndex((entry) => entry.item === item);
     if (index >= 0) replacements.splice(index, 1);
     item.replacement = null;
-    return null;
+    return untouched ? null : '교체한 뒤 페이지 내용이 바뀌어 원문으로 되돌릴 수 없습니다.';
   }
 
   async function onAction() {
@@ -549,10 +549,11 @@
     renderResult();
   }
 
-  function replacementAt(x, y) {
+  // target: 실제로 클릭된 요소. 교체된 글자를 덮고 있는 다른 요소의 클릭은 제외한다.
+  function replacementAt(x, y, target) {
     return replacements.find(({ item }) =>
       item.replacement.spans.some(({ node, start, length }) => {
-        if (!node.isConnected) return false;
+        if (!node.isConnected || !target.contains(node)) return false;
         const range = document.createRange();
         try {
           range.setStart(node, start);
@@ -610,7 +611,7 @@
   function onReopenClick(event) {
     if (selecting || event.button !== 0 || lastGestureMoved || fromOwnUi(event)) return;
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    const entry = replacementAt(event.clientX, event.clientY);
+    const entry = replacementAt(event.clientX, event.clientY, event.target);
     if (!entry) return;
     event.preventDefault();
     event.stopImmediatePropagation();
