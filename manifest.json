@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Selective Translate",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "드래그한 텍스트나 클릭한 문단을 Chrome 내장 Translator로 영어↔한국어 번역해 옆에 보여줍니다. 서버·외부 API를 쓰지 않습니다.",
   "minimum_chrome_version": "138",
   "permissions": ["activeTab", "scripting", "storage"],

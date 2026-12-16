@@ -1,6 +1,6 @@
 (() => {
   const previous = globalThis.__selectiveTranslate;
-  if (previous && previous.version === 2) return;
+  if (previous && previous.version === 3) return;
   if (previous) {
     previous.stop();
     previous.closeBubble();
@@ -10,7 +10,10 @@
   const EXCLUDED_SELECTOR =
     'button, input, textarea, select, option, pre, script, style, noscript, ' +
     '[contenteditable]:not([contenteditable="false"]), [hidden], [aria-hidden="true"]';
-  const BUBBLE_WIDTH = 320;
+  const SIDE_WIDTH = 320;
+  const MAX_WIDTH = 560;
+  const MIN_WIDTH = 160;
+  const MIN_HEIGHT = 80;
   const GAP = 12;
   const EDGE = 8;
   const MIN_DRAG_LENGTH = 2;
@@ -37,7 +40,7 @@
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
     }
     .bubble {
-      width: ${BUBBLE_WIDTH}px; max-width: calc(100vw - ${EDGE * 2}px); max-height: 50vh;
+      width: max-content; min-width: ${MIN_WIDTH}px; max-width: ${MAX_WIDTH}px; max-height: 60vh;
       display: flex; flex-direction: column; border-radius: 10px;
       background: #16171a; color: #e6e7ea; border: 1px solid #2e3036;
       box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
@@ -52,7 +55,20 @@
       text-align: center; line-height: 22px; color: #9a9ca3; font-size: 16px;
     }
     .close:hover, .close:focus-visible { background: #2a2c31; color: #e6e7ea; }
-    .body { padding: 10px 12px 12px; overflow: auto; white-space: pre-wrap; font-size: 14px; }
+    .body {
+      flex: 1 1 auto; min-height: 0; padding: 10px 12px 12px; overflow: auto;
+      white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px;
+    }
+    .para + .para { margin-top: 10px; }
+    .para[data-role="heading"] { font-weight: 600; font-size: 15px; }
+    .para[data-role="item"] { position: relative; padding-left: 14px; }
+    .para[data-role="item"]::before { content: "•"; position: absolute; left: 2px; color: #9a9ca3; }
+    .para[data-role="item"] + .para[data-role="item"] { margin-top: 4px; }
+    .grip {
+      position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize;
+      border-bottom-right-radius: 10px;
+      background: linear-gradient(135deg, transparent 50%, #4a4d55 50%, #4a4d55 60%, transparent 60%, transparent 70%, #4a4d55 70%, #4a4d55 80%, transparent 80%);
+    }
     .body[data-kind="status"] { color: #9a9ca3; }
     .body[data-kind="notice"] { color: #f0b860; }
     .foot { padding: 0 12px 12px; }
@@ -72,6 +88,9 @@
   let pointerDown = null;
   let lastGestureMoved = false;
   let unsupportedNoticeShown = false;
+  // 사용자가 모서리를 끌어 정한 말풍선 크기. null이면 글 길이에 맞춘다.
+  let manualSize = null;
+  let resizing = false;
   const replacements = [];
 
   const host = document.createElement('div');
@@ -112,7 +131,11 @@
   actionButton.addEventListener('click', onAction);
   foot.append(actionButton);
   head.append(title, closeButton);
-  bubble.append(head, body, foot);
+  const grip = el('div', 'grip');
+  grip.title = '끌어서 크기 조절 · 더블클릭하면 자동 크기';
+  grip.addEventListener('mousedown', onGripDown);
+  grip.addEventListener('dblclick', () => setManualSize(null, true));
+  bubble.append(head, body, foot, grip);
   outline.hidden = hint.hidden = bubble.hidden = foot.hidden = true;
   root.append(outline, hint, bubble);
 
@@ -158,10 +181,11 @@
     const walker = document.createTreeWalker(rootNode, SHOW_TEXT | SHOW_ELEMENT);
     const groups = [];
     let group = null;
+    let lineBreak = false;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (range && !range.intersectsNode(node)) continue;
       if (node.nodeType === 1) {
-        if (node.tagName === 'BR' && group && isVisible(node, boundary)) group.parts.push(' ');
+        if (node.tagName === 'BR' && group && isVisible(node, boundary)) lineBreak = true;
         continue;
       }
       const parent = node.parentElement;
@@ -176,14 +200,16 @@
       const end = range && node === range.endContainer ? range.endOffset : node.nodeValue.length;
       if (end <= start) continue;
       const block = blockOf(parent);
-      if (!group || group.block !== block) {
-        group = { block, parts: [] };
+      if (!group || group.block !== block || lineBreak) {
+        // <br> 뒤의 글자는 같은 문단의 다음 줄(continued)로 따로 번역한다.
+        group = { block, parts: [], continued: !!group && group.block === block };
         groups.push(group);
       }
+      lineBreak = false;
       group.parts.push({ node, start, end, value: node.nodeValue, context });
     }
     const kept = [];
-    for (const { block, parts } of groups) {
+    for (const { block, parts, continued } of groups) {
       const translatable = (part) => typeof part !== 'string' && !part.context && !isBlank(sliceOf(part));
       const first = parts.findIndex(translatable);
       if (first < 0) continue;
@@ -195,7 +221,9 @@
         .replace(/\s+/g, ' ')
         .trim();
       const segments = inner.filter((part) => typeof part !== 'string');
-      kept.push({ block, text, segments });
+      const previous = kept[kept.length - 1];
+      const role = /^H[1-6]$/.test(block.tagName) ? 'heading' : block.tagName === 'LI' ? 'item' : 'plain';
+      kept.push({ block, text, segments, role, continued: continued && !!previous && previous.block === block });
     }
     return {
       text: kept.map((entry) => entry.text).join('\n'),
@@ -236,15 +264,34 @@
     if (!anchor) return;
     const rect = anchor();
     const viewport = window.innerWidth;
-    const needed = BUBBLE_WIDTH + GAP + EDGE;
+    const widest = viewport - EDGE * 2;
+    const limit = Math.min(MAX_WIDTH, widest);
+    if (manualSize) {
+      bubble.style.width = `${Math.min(manualSize.width, widest)}px`;
+      bubble.style.height = `${Math.min(manualSize.height, window.innerHeight - EDGE * 2)}px`;
+      bubble.style.maxWidth = bubble.style.maxHeight = 'none';
+    } else {
+      bubble.style.width = bubble.style.height = bubble.style.maxHeight = '';
+      bubble.style.maxWidth = `${limit}px`;
+    }
+    // 글 길이에 맞춘 너비. 옆자리가 좁으면 SIDE_WIDTH까지는 줄여서 옆에 둔다.
+    let width = bubble.offsetWidth;
+    const needed = manualSize ? width : Math.min(width, SIDE_WIDTH);
+    const rightRoom = viewport - rect.right - GAP - EDGE;
+    const leftRoom = rect.left - GAP - EDGE;
+    const room = rightRoom >= needed ? rightRoom : leftRoom >= needed ? leftRoom : 0;
+    if (room && width > room) {
+      bubble.style.maxWidth = `${room}px`;
+      width = bubble.offsetWidth;
+    }
     let left;
     let top = rect.top;
-    if (viewport - rect.right >= needed) {
+    if (room && room === rightRoom) {
       left = rect.right + GAP;
-    } else if (rect.left >= needed) {
-      left = rect.left - GAP - BUBBLE_WIDTH;
+    } else if (room) {
+      left = rect.left - GAP - width;
     } else {
-      left = Math.max(EDGE, Math.min(rect.left, viewport - BUBBLE_WIDTH - EDGE));
+      left = Math.max(EDGE, Math.min(rect.left, viewport - width - EDGE));
       top = rect.bottom + GAP;
       if (top + bubble.offsetHeight > window.innerHeight) top = rect.top - GAP - bubble.offsetHeight;
     }
@@ -253,9 +300,77 @@
     bubble.style.top = `${top}px`;
   }
 
+  function saveSetting(key, value) {
+    const extension = globalThis.chrome;
+    try {
+      if (!extension || !extension.runtime || !extension.runtime.id) return;
+      if (value === null) extension.storage.local.remove(key);
+      else extension.storage.local.set({ [key]: value });
+    } catch {
+      // 확장이 다시 로드된 뒤의 옛 탭에서는 저장할 수 없다.
+    }
+  }
+
+  function setManualSize(size, save) {
+    const valid = size && Number.isFinite(size.width) && Number.isFinite(size.height);
+    manualSize = valid ? { width: Math.max(MIN_WIDTH, size.width), height: Math.max(MIN_HEIGHT, size.height) } : null;
+    if (save) saveSetting('bubbleSize', manualSize);
+    if (!bubble.hidden) placeBubble();
+  }
+
+  // 모서리를 끄는 동안에는 말풍선 위치를 그대로 두고 크기만 바꾼다.
+  function onGripDown(event) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const from = { x: event.clientX, y: event.clientY, width: bubble.offsetWidth, height: bubble.offsetHeight };
+    const box = bubble.getBoundingClientRect();
+    resizing = true;
+    const onMove = (move) => {
+      const width = from.width + move.clientX - from.x;
+      const height = from.height + move.clientY - from.y;
+      manualSize = {
+        width: Math.max(MIN_WIDTH, Math.min(width, window.innerWidth - box.left - EDGE)),
+        height: Math.max(MIN_HEIGHT, Math.min(height, window.innerHeight - box.top - EDGE)),
+      };
+      bubble.style.width = `${manualSize.width}px`;
+      bubble.style.height = `${manualSize.height}px`;
+      bubble.style.maxWidth = bubble.style.maxHeight = 'none';
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove, true);
+      window.removeEventListener('mouseup', onUp, true);
+      if (manualSize) saveSetting('bubbleSize', manualSize);
+      // 끌기 끝에 생기는 클릭이 페이지 동작으로 처리되지 않게 클릭이 지나간 뒤에 푼다.
+      setTimeout(() => {
+        resizing = false;
+      }, 0);
+    };
+    window.addEventListener('mousemove', onMove, true);
+    window.addEventListener('mouseup', onUp, true);
+  }
+
   function setBody(kind, text) {
     body.dataset.kind = kind;
     body.textContent = text;
+    placeBubble();
+  }
+
+  // 문단마다 간격을 두고, 제목은 굵게, 목록 항목은 점을 붙여 보여준다. 문단 안 줄바꿈은 줄을 바꾼다.
+  function setParagraphs(groups, textOf) {
+    body.dataset.kind = 'translation';
+    body.textContent = '';
+    let para = null;
+    for (const group of groups) {
+      if (group.continued && para) {
+        para.append(document.createElement('br'));
+      } else {
+        para = el('div', 'para');
+        para.dataset.role = group.role;
+        body.append(para);
+      }
+      para.append(textOf(group));
+    }
+    body.scrollTop = 0;
     placeBubble();
   }
 
@@ -277,7 +392,7 @@
     title.textContent = replaced ? `원문 · ${LANGUAGE_NAMES[current.source]}` : `번역 · ${pairLabel()}`;
     actionButton.textContent = replaced ? '원문으로 되돌리기' : '원문 교체';
     foot.hidden = false;
-    setBody('translation', replaced ? current.text : current.translation);
+    setParagraphs(current.groups, (group) => (replaced ? group.text : group.translation));
   }
 
   function showNotice(text) {
@@ -649,7 +764,7 @@
   // 교체된 글자를 클릭하면 되돌리기 말풍선을 다시 연다. 링크 안이어도 이동하지 않는다.
   // Ctrl·Shift 등과 함께 누른 클릭은 페이지 동작을 그대로 둔다.
   function onReopenClick(event) {
-    if (selecting || event.button !== 0 || lastGestureMoved || fromOwnUi(event)) return;
+    if (selecting || resizing || event.button !== 0 || lastGestureMoved || fromOwnUi(event)) return;
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const entry = replacementAt(event.clientX, event.clientY, event.target);
     if (!entry) return;
@@ -669,7 +784,7 @@
   }
 
   function onClick(event) {
-    if (fromOwnUi(event)) return;
+    if (fromOwnUi(event) || resizing) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     // 드래그 끝에 생기는 클릭은 문단 선택으로 보지 않는다.
@@ -733,9 +848,13 @@
   const extension = globalThis.chrome;
   if (extension && extension.runtime && extension.runtime.id) {
     try {
-      extension.storage.local.get('dragEnabled').then((stored) => setDragEnabled(stored.dragEnabled));
+      extension.storage.local.get(['dragEnabled', 'bubbleSize']).then((stored) => {
+        setDragEnabled(stored.dragEnabled);
+        setManualSize(stored.bubbleSize, false);
+      });
       extension.storage.onChanged.addListener((changes, area) => {
         if (area === 'local' && changes.dragEnabled) setDragEnabled(changes.dragEnabled.newValue);
+        if (area === 'local' && changes.bubbleSize && !resizing) setManualSize(changes.bubbleSize.newValue, false);
       });
       extension.runtime.onMessage.addListener((message, sender, respond) => {
         if (!message || message.type !== 'toggle-paragraph-mode') return;
@@ -747,5 +866,5 @@
     }
   }
 
-  globalThis.__selectiveTranslate = { version: 2, start, stop, closeBubble, toggle, setDragEnabled };
+  globalThis.__selectiveTranslate = { version: 3, start, stop, closeBubble, toggle, setDragEnabled };
 })();
