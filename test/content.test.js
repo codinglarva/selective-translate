@@ -601,6 +601,19 @@ test('링크 글자가 문단에서 가장 길어도 링크에 그 번역이 들
   assert.equal(p.innerHTML, '<a href="/g">전체 설치 안내서</a>를 지금 보세요.');
 });
 
+test('영어 번역문에서 부분 일치가 다른 낱말의 앞부분이면 서식 자리로 쓰지 않는다', async () => {
+  const page = idle(
+    dictionary({ '우리는 해가 뜨기 전에 도착했습니다.': 'We arrived before sunrise.', 해: 'Year' }),
+    { detected: 'ko' },
+  );
+  const p = page.window.document.createElement('p');
+  p.innerHTML = '우리는 <b>해</b>가 뜨기 전에 도착했습니다.';
+  page.window.document.body.appendChild(p);
+  await page.drag(p.firstChild, 0, p.lastChild, 14);
+  await clickAction(page);
+  assert.equal(p.querySelector('b').textContent, 'Year');
+});
+
 test('문장 중간의 버튼 글자는 문맥으로만 번역하고 버튼 자체는 바꾸지 않는다', async () => {
   const page = setup(
     dictionary({

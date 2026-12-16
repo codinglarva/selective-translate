@@ -412,13 +412,16 @@
     const least = Math.max(2, Math.ceil(piece.length / 2));
     // 낱말 중간에서 시작하는 자리는 다른 낱말의 일부일 수 있어 받지 않는다(한국어 조사 때문에 끝은 따지지 않는다).
     const atWordStart = (at) => at === 0 || !/[\p{L}\p{N}]/u.test(text[at - 1]);
+    // 영어처럼 띄어 쓰는 글자에서는 낱말 끝도 맞아야 한다. 예: "year"의 "ar"가 "arrived" 앞에 붙지 않게 한다.
+    const latin = /[a-z0-9]/i;
+    const splitsWord = (end) => end < text.length && latin.test(text[end - 1]) && latin.test(text[end]);
     for (let length = piece.length - 1; length >= least; length -= 1) {
       const hits = new Set();
       for (let start = 0; start + length <= piece.length; start += 1) {
         const part = piece.slice(start, start + length);
         if (part !== part.trim()) continue;
         for (let at = text.indexOf(part, from); at >= 0; at = text.indexOf(part, at + 1)) {
-          if (atWordStart(at)) hits.add(at);
+          if (atWordStart(at) && !splitsWord(at + length)) hits.add(at);
         }
       }
       // 같은 길이로 겹치는 자리가 둘 이상이면 어느 쪽인지 알 수 없다.
