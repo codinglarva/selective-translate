@@ -1,8 +1,8 @@
 {
   "name": "selective-translate",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "클릭한 문단만 Chrome 내장 Translator로 번역하는 확장 프로그램",
+  "description": "드래그한 텍스트나 클릭한 문단을 Chrome 내장 Translator로 번역하는 확장 프로그램",
   "scripts": {
     "test": "node --test"
   },

@@ -14,26 +14,38 @@ const PAGE = `<!doctype html><html><body>
     <pre id="code">const a = 1;</pre>
     <button id="button">Subscribe</button>
     <a id="link" href="https://example.com/next">Next page</a>
+    <p id="multi">Apples are <b>red</b> fruit. <span style="display:none">secret</span><button>Buy</button></p>
+    <p id="second">They grow on trees.</p>
+    <p id="korean">사과는 빨갛습니다.</p>
+    <p id="japanese">りんごは赤いです。</p>
+    <textarea id="field">Typed text here</textarea>
   </main>
 </body></html>`;
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-function setup(translate) {
+function setup(translate, { supported = true, detect } = {}) {
   const dom = new JSDOM(PAGE, { url: 'https://example.com/' });
   const { window } = dom;
   globalThis.window = window;
   globalThis.document = window.document;
   delete globalThis.__selectiveTranslate;
   const calls = [];
+  const pairs = [];
   globalThis.SelectiveTranslateEngine = {
+    supported: () => supported,
+    detect:
+      detect ||
+      (async (text) => (/[\uac00-\ud7af]/.test(text) ? 'ko' : /[\u3040-\u30ff]/.test(text) ? null : 'en')),
     translate: async (text, options) => {
       calls.push(text);
+      pairs.push(`${options.source}>${options.target}`);
       return translate(text, options);
     },
   };
   delete require.cache[require.resolve('../src/content.js')];
   require('../src/content.js');
+  globalThis.__selectiveTranslate.start();
 
   const root = window.document.getElementById('selective-translate-root').shadowRoot;
   const fire = (id, type) => {
@@ -43,9 +55,33 @@ function setup(translate) {
   };
   const key = (name) =>
     window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true }));
+  const mouse = (node, type, init = {}) =>
+    node.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, composed: true, ...init }));
+  // 마우스 드래그: 선택을 만든 뒤 mousedown → (이동) → mouseup
+  const drag = async (startNode, startOffset, endNode, endOffset, { move = 40, detail = 1 } = {}) => {
+    const element = startNode.nodeType === 1 ? startNode : startNode.parentElement;
+    mouse(element, 'mousedown', { clientX: 10, clientY: 10 });
+    const range = window.document.createRange();
+    range.setStart(startNode, startOffset);
+    range.setEnd(endNode, endOffset);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    mouse(element, 'mouseup', { clientX: 10 + move, clientY: 10, detail });
+    await tick();
+    await tick();
+  };
   return {
     window,
     calls,
+    pairs,
+    mouse,
+    drag,
+    api: globalThis.__selectiveTranslate,
+    byId: (id) => window.document.getElementById(id),
+    title: root.querySelector('.title'),
+    foot: root.querySelector('.foot'),
+    action: root.querySelector('.action'),
     fire,
     key,
     bubble: root.querySelector('.bubble'),
@@ -170,14 +206,14 @@ test('말풍선을 닫기 버튼으로 닫으면 늦게 온 결과는 무시한�
   assert.notEqual(page.body.textContent, '늦은 결과');
 });
 
-test('다시 실행하면 선택 모드를 켜고 끈다', () => {
+test('다시 주입돼도 중복 실행하지 않고 선택 모드를 바꾸지 않는다', () => {
   const page = setup(async () => ({ ok: true, text: '' }));
+  const api = globalThis.__selectiveTranslate;
   delete require.cache[require.resolve('../src/content.js')];
   require('../src/content.js');
-  assert.equal(page.hint.hidden, true);
-  delete require.cache[require.resolve('../src/content.js')];
-  require('../src/content.js');
+  assert.equal(globalThis.__selectiveTranslate, api);
   assert.equal(page.hint.hidden, false);
+  assert.equal(page.window.document.querySelectorAll('#selective-translate-root').length, 1);
 });
 
 test('선택 모드가 아닐 때 Esc는 열린 말풍선을 닫는다', async () => {
@@ -214,4 +250,248 @@ test('옆에 뜬 말풍선이 뷰포트 아래로 잘리지 않게 올린다', a
   page.fire('target', 'click');
   await tick();
   assert.equal(page.bubble.style.top, `${page.window.innerHeight - 200 - 8}px`);
+});
+
+// ---- 드래그 번역 · 언어 감지 · 원문 교체 ----
+
+function idle(translate, options) {
+  const page = setup(translate, options);
+  page.api.stop();
+  return page;
+}
+const clickAction = (page) =>
+  page.action.dispatchEvent(new page.window.MouseEvent('click', { bubbles: true, composed: true }));
+
+test('주입만으로는 선택 모드가 켜지지 않는다', () => {
+  const dom = new JSDOM(PAGE, { url: 'https://example.com/' });
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  delete globalThis.__selectiveTranslate;
+  delete require.cache[require.resolve('../src/content.js')];
+  require('../src/content.js');
+  assert.equal(dom.window.document.getElementById('selective-translate-root'), null);
+});
+
+test('드래그한 부분만 공백을 정리해 번역하고 페이지는 그대로 둔다', async () => {
+  const page = idle(async () => ({ ok: true, text: '빨간 과일' }));
+  const before = page.window.document.body.innerHTML;
+  const p = page.byId('multi');
+  await page.drag(p.firstChild, 7, p.childNodes[2], 6);
+  assert.deepEqual(page.calls, ['are red fruit']);
+  assert.deepEqual(page.pairs, ['en>ko']);
+  assert.equal(page.bubble.hidden, false);
+  assert.equal(page.body.textContent, '빨간 과일');
+  assert.equal(page.title.textContent, '번역 · 영어 → 한국어');
+  assert.equal(page.window.document.body.innerHTML, before);
+  assert.equal(page.window.getSelection().toString().length > 0, true, '선택은 유지된다');
+});
+
+test('여러 문단에 걸친 드래그는 문단 사이를 띄우고 버튼·숨김 텍스트를 뺀다', async () => {
+  const page = idle(async () => ({ ok: true, text: '번역' }));
+  await page.drag(page.byId('multi').firstChild, 0, page.byId('second').firstChild, 9);
+  assert.deepEqual(page.calls, ['Apples are red fruit. They grow']);
+});
+
+test('더블클릭 선택도 번역하고, 이동 없는 단순 클릭·키보드 선택은 번역하지 않는다', async () => {
+  const page = idle(async () => ({ ok: true, text: '번역' }));
+  const text = page.byId('second').firstChild;
+  await page.drag(text, 0, text, 4, { move: 0, detail: 1 });
+  assert.deepEqual(page.calls, []);
+  await page.drag(text, 0, text, 4, { move: 0, detail: 2 });
+  assert.deepEqual(page.calls, ['They']);
+
+  page.api.closeBubble();
+  page.window.document.dispatchEvent(new page.window.KeyboardEvent('keyup', { key: 'ArrowRight', shiftKey: true }));
+  await tick();
+  assert.equal(page.calls.length, 1);
+});
+
+test('입력창·코드 블록·한 글자·너무 긴 선택은 번역하지 않는다', async () => {
+  const page = idle(async () => ({ ok: true, text: '번역' }));
+  const field = page.byId('field');
+  await page.drag(field.firstChild, 0, field.firstChild, 5);
+  const code = page.byId('code').firstChild;
+  await page.drag(code, 0, code, 5);
+  const text = page.byId('second').firstChild;
+  await page.drag(text, 0, text, 1);
+  text.nodeValue = 'word '.repeat(1001);
+  await page.drag(text, 0, text, text.nodeValue.length);
+  assert.deepEqual(page.calls, []);
+  assert.equal(page.bubble.hidden, true);
+});
+
+test('한국어는 영어로 번역하고, 영·한이 아닌 드래그는 조용히 넘어간다', async () => {
+  const page = idle(async () => ({ ok: true, text: 'Apples are red.' }));
+  const korean = page.byId('korean').firstChild;
+  await page.drag(korean, 0, korean, korean.nodeValue.length);
+  assert.deepEqual(page.pairs, ['ko>en']);
+  assert.equal(page.title.textContent, '번역 · 한국어 → 영어');
+
+  page.api.closeBubble();
+  const japanese = page.byId('japanese').firstChild;
+  await page.drag(japanese, 0, japanese, japanese.nodeValue.length);
+  assert.equal(page.calls.length, 1);
+  assert.equal(page.bubble.hidden, true);
+});
+
+test('문단 선택 모드도 방향을 감지하고, 영·한이 아니면 안내한다', async () => {
+  let page = setup(async () => ({ ok: true, text: 'Apples are red.' }));
+  page.fire('korean', 'click');
+  await tick();
+  assert.deepEqual(page.pairs, ['ko>en']);
+
+  page = setup(async () => ({ ok: true, text: '번역' }));
+  page.fire('japanese', 'click');
+  await tick();
+  assert.deepEqual(page.calls, []);
+  assert.match(page.body.textContent, /영어와 한국어 텍스트만/);
+  assert.equal(page.foot.hidden, true);
+});
+
+test('내장 번역이 없는 페이지에서 드래그 안내는 한 번만 보여준다', async () => {
+  const page = idle(async () => ({ ok: true, text: '번역' }), { supported: false });
+  const text = page.byId('second').firstChild;
+  await page.drag(text, 0, text, 4);
+  assert.match(page.body.textContent, /사용할 수 없습니다/);
+  assert.equal(page.foot.hidden, true);
+  page.api.closeBubble();
+  await page.drag(text, 5, text, 9);
+  assert.equal(page.bubble.hidden, true);
+  assert.deepEqual(page.calls, []);
+});
+
+test('드래그 번역을 끄면 떠 있던 말풍선을 닫고 반응하지 않으며, 문단 선택은 계속 된다', async () => {
+  const page = idle(async () => ({ ok: true, text: '번역' }));
+  const text = page.byId('second').firstChild;
+  await page.drag(text, 0, text, 4);
+  assert.equal(page.bubble.hidden, false);
+  page.api.setDragEnabled(false);
+  assert.equal(page.bubble.hidden, true);
+  await page.drag(text, 0, text, 9);
+  assert.equal(page.calls.length, 1);
+
+  page.api.start();
+  page.fire('second', 'click');
+  await tick();
+  assert.equal(page.calls.length, 2);
+  page.api.setDragEnabled(true);
+  await page.drag(text, 0, text, 9);
+  assert.equal(page.calls.length, 3);
+});
+
+test('문단 선택 모드 중에는 드래그 번역을 하지 않는다', async () => {
+  const page = setup(async () => ({ ok: true, text: '번역' }));
+  const text = page.byId('second').firstChild;
+  await page.drag(text, 0, text, 4);
+  assert.deepEqual(page.calls, []);
+});
+
+test('새 드래그는 이전 말풍선을 대체하고 늦게 온 이전 결과를 무시한다', async () => {
+  const pending = [];
+  const page = idle((text) => new Promise((resolve) => pending.push(() => resolve({ ok: true, text: `ko:${text}` }))));
+  const text = page.byId('second').firstChild;
+  await page.drag(text, 0, text, 4);
+  await page.drag(text, 5, text, 9);
+  pending[1]();
+  await tick();
+  pending[0]();
+  await tick();
+  assert.equal(page.body.textContent, 'ko:grow');
+});
+
+test('말풍선 밖을 누르면 닫히고, 말풍선 안을 누르면 닫히지 않는다', async () => {
+  const page = idle(async () => ({ ok: true, text: '번역' }));
+  const text = page.byId('second').firstChild;
+  await page.drag(text, 0, text, 4);
+  page.mouse(page.body, 'mousedown');
+  assert.equal(page.bubble.hidden, false);
+  page.mouse(page.byId('title'), 'mousedown');
+  assert.equal(page.bubble.hidden, true);
+});
+
+test('드래그 원문 교체는 글자만 바꾸고, 되돌리면 페이지가 교체 전과 같다', async () => {
+  const page = idle(async () => ({ ok: true, text: '빨간 과일이다' }));
+  const body = page.window.document.body;
+  const before = body.innerHTML;
+  const p = page.byId('multi');
+  await page.drag(p.firstChild, 7, p.childNodes[2], 6);
+  assert.equal(page.action.textContent, '원문 교체');
+  assert.equal(body.innerHTML, before, '버튼을 누르기 전에는 그대로');
+
+  clickAction(page);
+  assert.equal(p.firstChild.nodeValue, 'Apples 빨간 과일이다');
+  assert.equal(p.querySelector('b').textContent, '');
+  assert.equal(p.childNodes[2].nodeValue, '. ');
+  assert.equal(p.querySelector('button').textContent, 'Buy');
+  assert.equal(p.querySelector('span').textContent, 'secret');
+  assert.equal(page.action.textContent, '원문으로 되돌리기');
+  assert.equal(page.body.textContent, 'are red fruit');
+  assert.equal(page.title.textContent, '원문 · 영어');
+
+  clickAction(page);
+  assert.equal(body.innerHTML, before);
+  assert.equal(page.action.textContent, '원문 교체');
+  assert.equal(page.body.textContent, '빨간 과일이다');
+});
+
+test('문단 원문 교체는 버튼·숨김 텍스트를 남기고 되돌릴 수 있다', async () => {
+  const page = setup(async () => ({ ok: true, text: '사과는 빨간 과일이다.' }));
+  const body = page.window.document.body;
+  const before = body.innerHTML;
+  page.fire('multi', 'click');
+  await tick();
+  clickAction(page);
+  const p = page.byId('multi');
+  assert.equal(p.firstChild.nodeValue, '사과는 빨간 과일이다.');
+  assert.equal(p.querySelector('button').textContent, 'Buy');
+  assert.equal(p.querySelector('span').textContent, 'secret');
+  assert.equal(p.children.length, 3);
+  clickAction(page);
+  assert.equal(body.innerHTML, before);
+});
+
+test('두 곳을 교체한 뒤 각각 클릭해 되돌릴 수 있다', async () => {
+  const page = idle(async (text) => ({ ok: true, text: `ko(${text})` }));
+  const body = page.window.document.body;
+  const before = body.innerHTML;
+  const first = page.byId('second').firstChild;
+  const second = page.byId('title').firstChild;
+  await page.drag(first, 0, first, 4);
+  clickAction(page);
+  await page.drag(second, 0, second, 7);
+  clickAction(page);
+  assert.equal(first.nodeValue, 'ko(They) grow on trees.');
+  assert.equal(second.nodeValue, 'ko(Release) notes');
+
+  // jsdom에는 Range 좌표가 없어, 교체된 글자 위 클릭을 좌표로 흉내 낸다.
+  const hit = { [first.nodeValue]: 100, [second.nodeValue]: 200 };
+  page.window.Range.prototype.getClientRects = function () {
+    const y = hit[this.startContainer.nodeValue];
+    return [{ left: 0, right: 50, top: y, bottom: y + 10 }];
+  };
+  const clickAt = async (y) => {
+    page.mouse(body, 'mousedown', { clientX: 5, clientY: y });
+    page.mouse(body, 'mouseup', { clientX: 5, clientY: y, detail: 1 });
+    await tick();
+  };
+  await clickAt(300);
+  assert.equal(page.bubble.hidden, true, '교체되지 않은 곳 클릭은 반응 없음');
+  await clickAt(105);
+  assert.equal(page.action.textContent, '원문으로 되돌리기');
+  assert.equal(page.body.textContent, 'They');
+  clickAction(page);
+  assert.equal(first.nodeValue, 'They grow on trees.');
+  await clickAt(205);
+  clickAction(page);
+  assert.equal(body.innerHTML, before);
+});
+
+test('번역 뒤 페이지 글자가 바뀌었으면 교체하지 않고 안내한다', async () => {
+  const page = idle(async () => ({ ok: true, text: '번역' }));
+  const text = page.byId('second').firstChild;
+  await page.drag(text, 0, text, 4);
+  text.nodeValue = 'Changed by the page.';
+  clickAction(page);
+  assert.equal(text.nodeValue, 'Changed by the page.');
+  assert.match(page.body.textContent, /페이지 내용이 바뀌어/);
 });
