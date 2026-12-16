@@ -503,7 +503,10 @@
 
     // 서식 자리를 찾지 못하면 서식보다 문장을 우선한다: 문장 번역을 바탕 글자 자리에 넣고 나머지는 비운다.
     for (const segment of editable) layout.set(segment, '');
-    layout.set(solid.find((segment) => !isAnchor(segment)) || solid[0], whole);
+    const slot = solid.find((segment) => !isAnchor(segment)) || solid[0];
+    // 뒤에 버튼이 남아 있으면 번역문과 버튼이 붙지 않게 원래 있던 공백을 둔다.
+    const beforeButton = group.segments.slice(group.segments.indexOf(slot) + 1).some((segment) => segment.context);
+    layout.set(slot, whole + (beforeButton ? sliceOf(slot).match(/\s*$/)[0] : ''));
     return layout;
   }
 

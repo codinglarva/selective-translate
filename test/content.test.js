@@ -635,6 +635,25 @@ test('문장 중간의 버튼 글자는 문맥으로만 번역하고 버튼 자�
   assert.equal(page.window.document.body.innerHTML, before);
 });
 
+test('버튼 자리를 찾지 못하면 문장 번역을 버튼 앞에 넣고 버튼과 띄운다', async () => {
+  const page = setup(
+    dictionary({
+      'Fill in the form and press Submit order to finish.': '양식을 작성하고 주문 제출을 눌러 완료하세요.',
+      'Submit order': '주문을 제출',
+    }),
+  );
+  const before = page.window.document.body.innerHTML;
+  page.fire('form', 'click');
+  await tick();
+  await clickAction(page);
+  assert.equal(
+    page.byId('form').innerHTML,
+    '양식을 작성하고 주문 제출을 눌러 완료하세요. <button>Submit order</button>',
+  );
+  await clickAction(page);
+  assert.equal(page.window.document.body.innerHTML, before);
+});
+
 test('여러 문단을 교체하면 번역문이 각 문단에 들어가고 모두 되돌릴 수 있다', async () => {
   const page = idle(async (text) => ({ ok: true, text: `ko(${text})` }));
   const body = page.window.document.body;
