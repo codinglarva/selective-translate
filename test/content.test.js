@@ -650,6 +650,33 @@ test('교체 뒤 페이지가 그 글자를 바꿨으면 되돌리기로 덮어�
   assert.equal(text.nodeValue, '번역 has shipped.');
 });
 
+test('교체한 글자가 잠시 페이지에서 떼어졌다 돌아오면 다시 되돌릴 수 있다', async () => {
+  const page = idle(async () => ({ ok: true, text: '번역' }));
+  const p = page.byId('second');
+  const text = p.firstChild;
+  const before = p.innerHTML;
+  await page.drag(text, 0, text, 4);
+  await clickAction(page);
+  p.removeChild(text);
+  await clickAction(page);
+  assert.match(page.body.textContent, /페이지에 없어/);
+  p.appendChild(text);
+  await clickAction(page);
+  assert.equal(p.innerHTML, before);
+});
+
+test('같은 글자의 링크가 두 개면 번역문의 두 자리에 차례로 넣는다', async () => {
+  const page = idle(
+    dictionary({ 'Open docs or docs here.': '문서 또는 문서를 여세요.', docs: '문서' }),
+  );
+  const p = page.window.document.createElement('p');
+  p.innerHTML = 'Open <a href="/a">docs</a> or <a href="/b">docs</a> here.';
+  page.window.document.body.appendChild(p);
+  await page.drag(p.firstChild, 0, p.lastChild, 6);
+  await clickAction(page);
+  assert.equal(p.innerHTML, '<a href="/a">문서</a> 또는 <a href="/b">문서</a>를 여세요.');
+});
+
 test('교체된 글자를 덮고 있는 다른 요소의 클릭은 가로채지 않는다', async () => {
   const page = idle(async () => ({ ok: true, text: '번역' }));
   const text = page.byId('second').firstChild;

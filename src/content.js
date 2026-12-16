@@ -448,8 +448,11 @@
       }
       const piece = pieces.get(segment);
       const at = piece ? lower.indexOf(piece.toLowerCase(), position) : -1;
-      // 같은 표현이 뒤에 또 나오면 어느 쪽이 서식 자리인지 알 수 없으므로 조각별 번역으로 넘긴다.
-      const repeated = at >= 0 && lower.indexOf(piece.toLowerCase(), at + piece.length) >= 0;
+      // 같은 표현이 남은 서식 조각 수보다 많이 나오면 어느 쪽이 서식 자리인지 알 수 없으므로 조각별 번역으로 넘긴다.
+      const needle = piece ? piece.toLowerCase() : '';
+      const rest = group.segments.slice(group.segments.indexOf(segment));
+      const wanted = rest.filter((other) => isAnchor(other) && pieces.get(other) === piece).length;
+      const repeated = at >= 0 && lower.slice(at).split(needle).length - 1 > wanted;
       if (at < 0 || repeated || !fillGap(whole.slice(position, at))) {
         matched = false;
         break;
@@ -523,13 +526,15 @@
   // 교체 뒤에 페이지가 그 글자를 바꿨다면 덮어쓰지 않는다.
   function restoreOriginal(item) {
     const { records } = item.replacement;
-    const untouched = records.every(({ node, replaced }) => node.isConnected && node.nodeValue === replaced);
-    if (untouched) for (const { node, value } of records) node.nodeValue = value;
-    // 되돌리지 못해도 기록은 지운다. 남겨 두면 페이지의 새 글자를 계속 교체된 것으로 취급한다.
+    // 글자가 바뀐 것은 되돌릴 수 없으니 기록을 지운다. 잠시 떼어진 것뿐이면 돌아올 수 있으므로 남긴다.
+    const changed = records.some(({ node, replaced }) => node.nodeValue !== replaced);
+    const detached = records.some(({ node }) => !node.isConnected);
+    if (!changed && detached) return '교체한 부분이 지금 페이지에 없어 원문으로 되돌릴 수 없습니다.';
+    if (!changed) for (const { node, value } of records) node.nodeValue = value;
     const index = replacements.findIndex((entry) => entry.item === item);
     if (index >= 0) replacements.splice(index, 1);
     item.replacement = null;
-    return untouched ? null : '교체한 뒤 페이지 내용이 바뀌어 원문으로 되돌릴 수 없습니다.';
+    return changed ? '교체한 뒤 페이지 내용이 바뀌어 원문으로 되돌릴 수 없습니다.' : null;
   }
 
   async function onAction() {
