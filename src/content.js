@@ -166,9 +166,9 @@
     } else {
       left = Math.max(EDGE, Math.min(rect.left, viewport - BUBBLE_WIDTH - EDGE));
       top = rect.bottom + GAP;
-      const height = bubble.offsetHeight;
-      if (top + height > window.innerHeight) top = Math.max(EDGE, rect.top - GAP - height);
+      if (top + bubble.offsetHeight > window.innerHeight) top = rect.top - GAP - bubble.offsetHeight;
     }
+    top = Math.max(EDGE, Math.min(top, window.innerHeight - bubble.offsetHeight - EDGE));
     bubble.style.left = `${left}px`;
     bubble.style.top = `${top}px`;
   }

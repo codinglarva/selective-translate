@@ -205,3 +205,13 @@ test('옆과 아래에 자리가 없으면 말풍선을 문단 위에 둔다', a
   await tick();
   assert.equal(page.bubble.style.top, `${700 - 12 - 100}px`);
 });
+
+test('옆에 뜬 말풍선이 뷰포트 아래로 잘리지 않게 올린다', async () => {
+  const page = setup(async () => ({ ok: true, text: '번역' }));
+  const target = page.window.document.getElementById('target');
+  target.getBoundingClientRect = () => ({ top: 700, bottom: 760, left: 0, right: 300, width: 300, height: 60 });
+  Object.defineProperty(page.bubble, 'offsetHeight', { value: 200 });
+  page.fire('target', 'click');
+  await tick();
+  assert.equal(page.bubble.style.top, `${page.window.innerHeight - 200 - 8}px`);
+});
