@@ -566,6 +566,26 @@ test('겹치는 부분이 다른 낱말의 중간이면 서식 자리로 쓰지 
   }
 });
 
+test('선택이 링크에서 끝나면 남는 번역 글자를 링크에 붙여 문장을 유지한다', async () => {
+  const page = idle(
+    dictionary({
+      'read the important notice and visit the help center': '중요한 공지를 읽고 도움말 센터를 방문하십시오.',
+      'important notice': '중요한 공지',
+      'help center': '도움말 센터',
+    }),
+  );
+  const p = page.byId('rich');
+  const before = p.innerHTML;
+  await page.drag(p.firstChild, 7, p.querySelector('a').firstChild, 11);
+  await clickAction(page);
+  assert.equal(
+    p.innerHTML,
+    'Please <b>중요한 공지</b>를 읽고 <a href="https://example.com/help">도움말 센터를 방문하십시오.</a> today.',
+  );
+  await clickAction(page);
+  assert.equal(p.innerHTML, before);
+});
+
 test('문장 중간의 버튼 글자는 문맥으로만 번역하고 버튼 자체는 바꾸지 않는다', async () => {
   const page = setup(
     dictionary({

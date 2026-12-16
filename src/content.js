@@ -460,12 +460,14 @@
     let position = 0;
     let slots = [];
     let previous = null;
+    let carry = '';
     const fillGap = (gap) => {
       const slot = slots.find((segment) => !isBlank(sliceOf(segment))) || slots[0];
       slots = [];
+      // 넣을 일반 글자 자리가 없으면(선택이 서식 조각에서 시작하거나 끝난 경우) 이웃한 서식 조각에 붙인다.
       if (slot) layout.set(slot, gap);
-      else if (gap.trim()) return false;
       else if (gap && previous && !previous.context) layout.set(previous, layout.get(previous) + gap);
+      else if (gap.trim()) carry = gap;
       return true;
     };
     for (const segment of group.segments) {
@@ -481,11 +483,16 @@
         matched = false;
         break;
       }
-      if (!segment.context) layout.set(segment, whole.slice(found.at, found.at + found.length));
+      if (carry && segment.context) {
+        matched = false;
+        break;
+      }
+      if (!segment.context) layout.set(segment, carry + whole.slice(found.at, found.at + found.length));
+      carry = '';
       position = found.at + found.length;
       previous = segment;
     }
-    if (matched && fillGap(whole.slice(position))) return layout;
+    if (matched && fillGap(whole.slice(position)) && !carry) return layout;
 
     for (const segment of editable) {
       const original = sliceOf(segment);
