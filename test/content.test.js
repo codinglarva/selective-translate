@@ -1064,3 +1064,14 @@ test('화면 아래쪽의 낮은 말풍선을 옆으로 끌어도 모서리가 �
   assert.equal(page.bubble.style.top, `${page.window.innerHeight - 130 - 8}px`);
   assert.equal(page.bubble.style.left, '312px');
 });
+
+test('<br> 뒤 링크 앞의 공백은 교체할 자리로 남긴다', async () => {
+  const page = setup(async (text) => ({ ok: true, text: text === 'docs' ? '문서' : text === 'Read first' ? '먼저 읽기' : '여기서 문서 를 보세요' }));
+  const target = page.byId('target');
+  target.innerHTML = 'Read first<br> <a href="#x">docs</a> are here';
+  page.fire('target', 'click');
+  await tick();
+  page.action.click();
+  await tick();
+  assert.equal(target.querySelector('a').textContent, '문서');
+});

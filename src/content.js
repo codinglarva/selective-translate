@@ -201,8 +201,6 @@
       const end = range && node === range.endContainer ? range.endOffset : node.nodeValue.length;
       if (end <= start) continue;
       const block = blockOf(parent);
-      // 줄 첫머리의 공백은 건너뛰어, 연달아 놓인 <br>의 개수를 잃지 않는다.
-      if (lineBreaks && isBlank(node.nodeValue.slice(start, end))) continue;
       if (!group || group.block !== block || lineBreaks) {
         // <br> 뒤의 글자는 같은 문단의 다음 줄로 따로 번역한다. continued는 그 사이 <br>의 개수다.
         group = { block, parts: [], continued: group && group.block === block ? lineBreaks : 0 };
@@ -212,10 +210,15 @@
       group.parts.push({ node, start, end, value: node.nodeValue, context });
     }
     const kept = [];
+    // 글자가 없어 빠지는 줄의 <br> 개수는 다음 줄로 넘겨 빈 줄을 잃지 않는다.
+    let skipped = 0;
     for (const { block, parts, continued } of groups) {
       const translatable = (part) => typeof part !== 'string' && !part.context && !isBlank(sliceOf(part));
       const first = parts.findIndex(translatable);
-      if (first < 0) continue;
+      if (first < 0) {
+        skipped += continued;
+        continue;
+      }
       const last = parts.length - 1 - [...parts].reverse().findIndex(translatable);
       const inner = parts.filter((part, index) => typeof part === 'string' || !part.context || (index > first && index < last));
       const text = inner
@@ -226,7 +229,8 @@
       const segments = inner.filter((part) => typeof part !== 'string');
       const previous = kept[kept.length - 1];
       const role = /^H[1-6]$/.test(block.tagName) ? 'heading' : block.tagName === 'LI' ? 'item' : 'plain';
-      kept.push({ block, text, segments, role, continued: previous && previous.block === block ? continued : 0 });
+      kept.push({ block, text, segments, role, continued: previous && previous.block === block ? continued + skipped : 0 });
+      skipped = 0;
     }
     return {
       text: kept.map((entry) => entry.text).join('\n'),
