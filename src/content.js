@@ -448,7 +448,9 @@
       }
       const piece = pieces.get(segment);
       const at = piece ? lower.indexOf(piece.toLowerCase(), position) : -1;
-      if (at < 0 || !fillGap(whole.slice(position, at))) {
+      // 같은 표현이 뒤에 또 나오면 어느 쪽이 서식 자리인지 알 수 없으므로 조각별 번역으로 넘긴다.
+      const repeated = at >= 0 && lower.indexOf(piece.toLowerCase(), at + piece.length) >= 0;
+      if (at < 0 || repeated || !fillGap(whole.slice(position, at))) {
         matched = false;
         break;
       }

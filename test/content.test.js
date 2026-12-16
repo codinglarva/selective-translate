@@ -503,6 +503,24 @@ test('서식 조각의 번역을 문장 안에서 찾지 못하면 조각마다 
   assert.equal(page.window.document.body.innerHTML, before);
 });
 
+test('서식 조각의 번역이 문장 안에 두 번 나오면 엉뚱한 곳에 서식을 넣지 않고 조각마다 번역한다', async () => {
+  const page = setup(
+    dictionary({
+      'Please read the important notice and visit the help center today.':
+        '중요한 공지를 읽고 도움말 센터 안내에 따라 도움말 센터를 방문하세요.',
+      'important notice': '중요한 공지',
+      'help center': '도움말 센터',
+    }),
+  );
+  page.fire('rich', 'click');
+  await tick();
+  await clickAction(page);
+  assert.equal(
+    page.byId('rich').innerHTML,
+    'ko(Please read the) <b>중요한 공지</b> ko(and visit the) <a href="https://example.com/help">도움말 센터</a> ko(today.)',
+  );
+});
+
 test('문장 중간의 버튼 글자는 문맥으로만 번역하고 버튼 자체는 바꾸지 않는다', async () => {
   const page = setup(
     dictionary({
