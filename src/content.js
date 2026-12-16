@@ -401,6 +401,26 @@
   // 그룹의 각 텍스트 구간에 넣을 글자를 정한다(Map: segment → 새 글자). 번역 실패 시 null.
   // 1) 문단 전체 번역문 안에서 서식 조각의 번역을 순서대로 찾아 그 자리에 서식을 유지한다.
   // 2) 찾지 못하면 조각마다 따로 번역한 결과를 넣는다(서식 유지 우선).
+  // 문장 번역(text) 안에서 서식 조각의 번역(piece)이 놓인 자리를 찾는다.
+  // 그대로 없으면 조각 번역과 겹치는 가장 긴 부분(절반 이상)을 그 자리로 본다. 예: "우리의 도움말 센터" → "도움말 센터"
+  // 같은 표현이 남은 서식 조각 수(wanted)보다 많이 나오면 자리를 알 수 없으므로 null을 돌려준다.
+  function locate(text, piece, from, wanted) {
+    const count = (needle) => text.slice(from).split(needle).length - 1;
+    if (text.indexOf(piece, from) >= 0) {
+      return count(piece) > wanted ? null : { at: text.indexOf(piece, from), length: piece.length };
+    }
+    const least = Math.max(2, Math.ceil(piece.length / 2));
+    for (let length = piece.length - 1; length >= least; length -= 1) {
+      for (let start = 0; start + length <= piece.length; start += 1) {
+        const part = piece.slice(start, start + length);
+        if (part !== part.trim()) continue;
+        const at = text.indexOf(part, from);
+        if (at >= 0) return count(part) > 1 ? null : { at, length };
+      }
+    }
+    return null;
+  }
+
   async function layoutGroup(group, item) {
     const whole = group.translation.trim();
     const editable = group.segments.filter((segment) => !segment.context);
@@ -447,18 +467,15 @@
         continue;
       }
       const piece = pieces.get(segment);
-      const at = piece ? lower.indexOf(piece.toLowerCase(), position) : -1;
-      // 같은 표현이 남은 서식 조각 수보다 많이 나오면 어느 쪽이 서식 자리인지 알 수 없으므로 조각별 번역으로 넘긴다.
-      const needle = piece ? piece.toLowerCase() : '';
       const rest = group.segments.slice(group.segments.indexOf(segment));
       const wanted = rest.filter((other) => isAnchor(other) && pieces.get(other) === piece).length;
-      const repeated = at >= 0 && lower.slice(at).split(needle).length - 1 > wanted;
-      if (at < 0 || repeated || !fillGap(whole.slice(position, at))) {
+      const found = piece ? locate(lower, piece.toLowerCase(), position, wanted) : null;
+      if (!found || !fillGap(whole.slice(position, found.at))) {
         matched = false;
         break;
       }
-      if (!segment.context) layout.set(segment, whole.slice(at, at + piece.length));
-      position = at + piece.length;
+      if (!segment.context) layout.set(segment, whole.slice(found.at, found.at + found.length));
+      position = found.at + found.length;
       previous = segment;
     }
     if (matched && fillGap(whole.slice(position))) return layout;
@@ -526,15 +543,17 @@
   // 교체 뒤에 페이지가 그 글자를 바꿨다면 덮어쓰지 않는다.
   function restoreOriginal(item) {
     const { records } = item.replacement;
-    // 글자가 바뀐 것은 되돌릴 수 없으니 기록을 지운다. 잠시 떼어진 것뿐이면 돌아올 수 있으므로 남긴다.
-    const changed = records.some(({ node, replaced }) => node.nodeValue !== replaced);
+    // 잠시 떼어진 것뿐이면 돌아올 수 있으므로 기록을 남긴다.
+    const same = ({ node, replaced }) => node.nodeValue === replaced;
+    const changed = !records.every(same);
     const detached = records.some(({ node }) => !node.isConnected);
     if (!changed && detached) return '교체한 부분이 지금 페이지에 없어 원문으로 되돌릴 수 없습니다.';
-    if (!changed) for (const { node, value } of records) node.nodeValue = value;
+    // 페이지가 바꾼 글자는 두고, 그대로인 글자만 되돌린다.
+    for (const record of records.filter(same)) record.node.nodeValue = record.value;
     const index = replacements.findIndex((entry) => entry.item === item);
     if (index >= 0) replacements.splice(index, 1);
     item.replacement = null;
-    return changed ? '교체한 뒤 페이지 내용이 바뀌어 원문으로 되돌릴 수 없습니다.' : null;
+    return changed ? '교체한 뒤 페이지가 바꾼 부분은 원문으로 되돌릴 수 없습니다.' : null;
   }
 
   async function onAction() {

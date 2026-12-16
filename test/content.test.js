@@ -521,6 +521,37 @@ test('서식 조각의 번역이 문장 안에 두 번 나오면 엉뚱한 곳�
   );
 });
 
+test('서식 조각의 번역이 문장 번역과 조금 달라도 겹치는 부분에 서식을 넣는다', async () => {
+  const page = setup(
+    dictionary({
+      'Please read the important notice and visit the help center today.':
+        '오늘 중요한 공지 사항을 읽고 도움말 센터를 방문하십시오.',
+      'important notice': '중요한 공지',
+      'help center': '우리의 도움말 센터',
+    }),
+  );
+  page.fire('rich', 'click');
+  await tick();
+  await clickAction(page);
+  assert.equal(
+    page.byId('rich').innerHTML,
+    '오늘 <b>중요한 공지</b> 사항을 읽고 <a href="https://example.com/help">도움말 센터</a>를 방문하십시오.',
+  );
+});
+
+test('여러 노드를 교체한 뒤 페이지가 일부만 바꿨으면 나머지는 원문으로 되돌린다', async () => {
+  const page = idle(dictionary({ 'are red fruit': '는 빨간 과일이다', red: '빨간' }));
+  const p = page.byId('multi');
+  await page.drag(p.firstChild, 7, p.childNodes[2], 6);
+  await clickAction(page);
+  p.querySelector('b').firstChild.nodeValue = 'green';
+  await clickAction(page);
+  assert.match(page.body.textContent, /되돌릴 수 없습니다/);
+  assert.equal(p.firstChild.nodeValue, 'Apples are ');
+  assert.equal(p.querySelector('b').textContent, 'green');
+  assert.equal(p.childNodes[2].nodeValue, ' fruit. ');
+});
+
 test('문장 중간의 버튼 글자는 문맥으로만 번역하고 버튼 자체는 바꾸지 않는다', async () => {
   const page = setup(
     dictionary({
