@@ -1,0 +1,12 @@
+{
+  "name": "selective-translate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "클릭한 문단만 Chrome 내장 Translator로 번역하는 확장 프로그램",
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}

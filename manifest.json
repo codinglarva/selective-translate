@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Selective Translate",
+  "version": "0.1.0",
+  "description": "클릭한 영어 문단을 Chrome 내장 Translator로 한국어로 번역해 옆에 보여줍니다. 서버·외부 API를 쓰지 않습니다.",
+  "minimum_chrome_version": "138",
+  "permissions": ["activeTab", "scripting"],
+  "action": {
+    "default_title": "문단 선택 번역 (Alt+Shift+T)"
+  },
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+T"
+      },
+      "description": "문단 선택 모드 켜기/끄기"
+    }
+  }
+}
