@@ -42,7 +42,7 @@
     }
     .bubble {
       width: max-content; min-width: ${MIN_WIDTH}px; max-width: ${MAX_WIDTH}px; max-height: 60vh;
-      display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
+      display: flex; flex-direction: column; border-radius: 10px; overflow: hidden; color-scheme: dark;
       background: #16171a; color: #e6e7ea; border: 1px solid #2e3036;
       box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
     }
