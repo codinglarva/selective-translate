@@ -1026,3 +1026,41 @@ test('문단 선택 모드에서 문단 안을 드래그해도 그 문단을 번
   await tick();
   assert.deepEqual(page.calls, ['They grow on trees.']);
 });
+
+test('연달아 놓인 <br>의 빈 줄을 말풍선에서도 유지한다', async () => {
+  const page = setup(async (text) => ({ ok: true, text: `ko(${text})` }));
+  page.byId('target').innerHTML = 'First line<br>\n<br>Second line';
+  page.fire('target', 'click');
+  await tick();
+  assert.equal(
+    page.body.innerHTML,
+    '<div class="para" data-role="plain">ko(First line)<br><br>ko(Second line)</div>',
+  );
+});
+
+test('쿼크 모드처럼 문서 높이가 창보다 커도 말풍선을 창 안에 둔다', async () => {
+  const page = setup(async () => ({ ok: true, text: '번역' }));
+  Object.defineProperty(page.window.document.documentElement, 'clientHeight', { value: 5000 });
+  const target = page.byId('target');
+  target.getBoundingClientRect = () => ({ top: 700, bottom: 760, left: 0, right: 1024, width: 1024, height: 60 });
+  Object.defineProperty(page.bubble, 'offsetHeight', { value: 100 });
+  page.fire('target', 'click');
+  await tick();
+  assert.equal(page.bubble.style.top, `${700 - 12 - 100}px`);
+});
+
+test('화면 아래쪽의 낮은 말풍선을 옆으로 끌어도 모서리가 화면 안에 남는다', async () => {
+  const page = setup(async () => ({ ok: true, text: '번역' }));
+  page.fire('target', 'click');
+  await tick();
+  const top = page.window.innerHeight - 60 - 8;
+  page.bubble.getBoundingClientRect = () => ({ left: 312, top });
+  Object.defineProperty(page.bubble, 'offsetHeight', { value: 60 });
+  Object.defineProperty(page.bubble, 'offsetWidth', { value: 200 });
+  page.mouse(page.grip, 'mousedown', { clientX: 500, clientY: 760 });
+  page.mouse(page.byId('second'), 'mousemove', { clientX: 540, clientY: 760 });
+  page.mouse(page.byId('second'), 'mouseup', { clientX: 540, clientY: 760 });
+  assert.equal(page.bubble.style.height, '130px');
+  assert.equal(page.bubble.style.top, `${page.window.innerHeight - 130 - 8}px`);
+  assert.equal(page.bubble.style.left, '312px');
+});

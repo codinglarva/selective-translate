@@ -182,11 +182,11 @@
     const walker = document.createTreeWalker(rootNode, SHOW_TEXT | SHOW_ELEMENT);
     const groups = [];
     let group = null;
-    let lineBreak = false;
+    let lineBreaks = 0;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (range && !range.intersectsNode(node)) continue;
       if (node.nodeType === 1) {
-        if (node.tagName === 'BR' && group && isVisible(node, boundary)) lineBreak = true;
+        if (node.tagName === 'BR' && group && isVisible(node, boundary)) lineBreaks += 1;
         continue;
       }
       const parent = node.parentElement;
@@ -201,12 +201,14 @@
       const end = range && node === range.endContainer ? range.endOffset : node.nodeValue.length;
       if (end <= start) continue;
       const block = blockOf(parent);
-      if (!group || group.block !== block || lineBreak) {
-        // <br> 뒤의 글자는 같은 문단의 다음 줄(continued)로 따로 번역한다.
-        group = { block, parts: [], continued: !!group && group.block === block };
+      // 줄 첫머리의 공백은 건너뛰어, 연달아 놓인 <br>의 개수를 잃지 않는다.
+      if (lineBreaks && isBlank(node.nodeValue.slice(start, end))) continue;
+      if (!group || group.block !== block || lineBreaks) {
+        // <br> 뒤의 글자는 같은 문단의 다음 줄로 따로 번역한다. continued는 그 사이 <br>의 개수다.
+        group = { block, parts: [], continued: group && group.block === block ? lineBreaks : 0 };
         groups.push(group);
       }
-      lineBreak = false;
+      lineBreaks = 0;
       group.parts.push({ node, start, end, value: node.nodeValue, context });
     }
     const kept = [];
@@ -224,7 +226,7 @@
       const segments = inner.filter((part) => typeof part !== 'string');
       const previous = kept[kept.length - 1];
       const role = /^H[1-6]$/.test(block.tagName) ? 'heading' : block.tagName === 'LI' ? 'item' : 'plain';
-      kept.push({ block, text, segments, role, continued: continued && !!previous && previous.block === block });
+      kept.push({ block, text, segments, role, continued: previous && previous.block === block ? continued : 0 });
     }
     return {
       text: kept.map((entry) => entry.text).join('\n'),
@@ -310,8 +312,9 @@
   function viewportSize() {
     const page = document.documentElement;
     return {
-      viewport: page.clientWidth || window.innerWidth,
-      viewportHeight: page.clientHeight || window.innerHeight,
+      // 쿼크 모드에서는 clientHeight가 문서 전체 높이라 창 크기를 넘지 않게 한다.
+      viewport: Math.min(page.clientWidth || window.innerWidth, window.innerWidth),
+      viewportHeight: Math.min(page.clientHeight || window.innerHeight, window.innerHeight),
     };
   }
 
@@ -353,6 +356,9 @@
       bubble.style.width = `${manualSize.width}px`;
       bubble.style.height = `${manualSize.height}px`;
       bubble.style.maxWidth = bubble.style.maxHeight = 'none';
+      // 최소 크기로 커지면서 화면 밖으로 나가면 그만큼만 옮겨 모서리가 화면 안에 남게 한다.
+      bubble.style.left = `${Math.max(EDGE, Math.min(box.left, viewport - manualSize.width - EDGE))}px`;
+      bubble.style.top = `${Math.max(EDGE, Math.min(box.top, viewportHeight - manualSize.height - EDGE))}px`;
     };
     const onUp = () => {
       window.removeEventListener('mousemove', onMove, true);
@@ -380,7 +386,7 @@
     let para = null;
     for (const group of groups) {
       if (group.continued && para) {
-        para.append(document.createElement('br'));
+        for (let count = 0; count < group.continued; count += 1) para.append(document.createElement('br'));
       } else {
         para = el('div', 'para');
         para.dataset.role = group.role;
