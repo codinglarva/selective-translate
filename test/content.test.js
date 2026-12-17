@@ -22,6 +22,7 @@ const PAGE = `<!doctype html><html><body>
     <p id="rich">Please read the <b>important notice</b> and visit the <a href="https://example.com/help">help center</a> today.</p>
     <p id="form">Fill in the form and press <button>Submit order</button> to finish.</p>
     <div id="editor" contenteditable="plaintext-only">Draft comment text</div>
+    <ul><li id="item-a">First item</li><li id="item-b">Second item</li></ul>
     <p id="boxless"><span style="display:contents">very important</span> words</p>
   </main>
 </body></html>`;
@@ -93,6 +94,7 @@ function setup(translate, { supported = true, detect } = {}) {
     hint: root.querySelector('.hint'),
     outline: root.querySelector('.outline'),
     close: root.querySelector('.close'),
+    grip: root.querySelector('.grip'),
   };
 }
 
@@ -229,11 +231,181 @@ test('선택 모드가 아닐 때 Esc는 열린 말풍선을 닫는다', async (
   assert.equal(page.bubble.hidden, true);
 });
 
-test('인라인 코드는 문장에 남기고 줄바꿈은 공백으로 잇는다', async () => {
-  const page = setup(async () => ({ ok: true, text: '번역' }));
+test('인라인 코드는 문장에 남기고, 줄바꿈(<br>)은 줄마다 따로 번역해 말풍선에서도 줄을 바꾼다', async () => {
+  const page = setup(async (text) => ({ ok: true, text: `ko(${text})` }));
+  const before = page.window.document.body.innerHTML;
   page.fire('inline', 'click');
   await tick();
-  assert.deepEqual(page.calls, ['Run npm install first. Then restart now']);
+  await tick();
+  assert.deepEqual(page.calls, ['Run npm install first.', 'Then restart now']);
+  assert.equal(page.body.innerHTML, '<div class="para" data-role="plain">ko(Run npm install first.)<br>ko(Then restart now)</div>');
+  await clickAction(page);
+  const inline = page.byId('inline');
+  assert.equal(inline.querySelectorAll('br').length, 2);
+  const [firstLine, secondLine] = inline.innerHTML.split('<br>');
+  assert.equal(firstLine.replace(/<[^>]+>/g, ''), 'ko(Run npm install first.)');
+  assert.match(secondLine, /^ko\(Then re/);
+  await clickAction(page);
+  assert.equal(page.window.document.body.innerHTML, before);
+});
+
+test('말풍선은 문단을 나누고 제목과 목록 항목을 구분해 보여준다', async () => {
+  const page = idle(async (text) => ({ ok: true, text: `ko(${text})` }));
+  await page.drag(page.byId('title').firstChild, 0, page.byId('target').firstChild, 5);
+  assert.deepEqual(
+    [...page.body.children].map((para) => [para.dataset.role, para.textContent]),
+    [
+      ['heading', 'ko(Release notes)'],
+      ['plain', 'ko(Hello)'],
+    ],
+  );
+  await page.drag(page.byId('item-a').firstChild, 0, page.byId('item-b').firstChild, 11);
+  assert.deepEqual(
+    [...page.body.children].map((para) => [para.dataset.role, para.textContent]),
+    [
+      ['item', 'ko(First item)'],
+      ['item', 'ko(Second item)'],
+    ],
+  );
+  await clickAction(page);
+  assert.deepEqual(
+    [...page.body.children].map((para) => [para.dataset.role, para.textContent]),
+    [
+      ['item', 'First item'],
+      ['item', 'Second item'],
+    ],
+  );
+});
+
+// 가짜 레이아웃: 말풍선 너비는 글 길이에 맞춘 값(natural)과 max-width 중 작은 쪽
+function fakeWidth(page, natural) {
+  Object.defineProperty(page.bubble, 'offsetWidth', {
+    configurable: true,
+    get: () => {
+      if (page.bubble.style.width) return parseFloat(page.bubble.style.width);
+      const max = parseFloat(page.bubble.style.maxWidth);
+      return Number.isFinite(max) ? Math.min(natural, max) : natural;
+    },
+  });
+}
+
+test('말풍선 너비는 글 길이를 따르고, 옆자리가 좁으면 줄여서 옆에 두거나 아래에 둔다', async () => {
+  const page = setup(async () => ({ ok: true, text: '번역' }));
+  const target = page.byId('target');
+  const at = (left, right) => {
+    target.getBoundingClientRect = () => ({ top: 100, bottom: 160, left, right, width: right - left, height: 60 });
+    page.window.dispatchEvent(new page.window.Event('resize'));
+  };
+  page.fire('target', 'click');
+  await tick();
+
+  fakeWidth(page, 180);
+  at(0, 800);
+  assert.equal(page.bubble.style.left, '812px');
+  assert.equal(page.bubble.style.maxWidth, '560px');
+
+  fakeWidth(page, 2000);
+  at(0, 300);
+  assert.equal(page.bubble.style.left, '312px');
+  assert.equal(page.bubble.style.maxWidth, '560px');
+
+  at(0, 600);
+  assert.equal(page.bubble.style.left, '612px');
+  assert.equal(page.bubble.style.maxWidth, `${1024 - 600 - 12 - 8}px`);
+
+  at(600, 1000);
+  assert.equal(page.bubble.style.maxWidth, '560px');
+  assert.equal(page.bubble.style.left, `${600 - 12 - 560}px`);
+
+  at(200, 900);
+  assert.equal(page.bubble.style.top, `${160 + 12}px`);
+  assert.equal(page.bubble.style.left, '200px');
+});
+
+test('말풍선이 아래·위에 다 들어가지 않으면 원문을 덮지 않게 높이를 줄인다', async () => {
+  const page = setup(async () => ({ ok: true, text: '번역' }));
+  const target = page.byId('target');
+  target.getBoundingClientRect = () => ({ top: 100, bottom: 500, left: 0, right: 1024, width: 1024, height: 400 });
+  Object.defineProperty(page.bubble, 'offsetHeight', {
+    get: () => Math.min(450, parseFloat(page.bubble.style.maxHeight) || Infinity),
+  });
+  page.fire('target', 'click');
+  await tick();
+  assert.equal(page.bubble.style.maxHeight, `${768 - 500 - 12 - 8}px`);
+  assert.equal(page.bubble.style.top, `${500 + 12}px`);
+});
+
+test('모서리를 끌면 말풍선 크기가 바뀌어 저장되고, 더블클릭하면 자동 크기로 돌아간다', async () => {
+  const stored = {};
+  const listeners = [];
+  globalThis.chrome = {
+    runtime: { id: 'test', onMessage: { addListener() {} } },
+    storage: {
+      local: {
+        get: async () => ({ ...stored }),
+        set: (values) => Object.assign(stored, values),
+        remove: (key) => delete stored[key],
+      },
+      onChanged: { addListener: (listener) => listeners.push(listener) },
+    },
+  };
+  try {
+    const page = setup(async () => ({ ok: true, text: '번역' }));
+    await tick();
+    const target = page.byId('target');
+    target.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 0, right: 300, width: 300, height: 60 });
+    fakeWidth(page, 200);
+    Object.defineProperty(page.bubble, 'offsetHeight', {
+      get: () => parseFloat(page.bubble.style.height) || 100,
+    });
+    page.bubble.getBoundingClientRect = () => ({ left: 312, top: 100 });
+    page.fire('target', 'click');
+    await tick();
+    const before = page.window.document.body.innerHTML;
+
+    page.mouse(page.grip, 'mousedown', { clientX: 500, clientY: 200 });
+    page.mouse(page.byId('second'), 'mousemove', { clientX: 620, clientY: 350 });
+    page.mouse(page.byId('second'), 'mouseup', { clientX: 620, clientY: 350 });
+    page.mouse(page.byId('second'), 'click', { clientX: 620, clientY: 350 });
+    await tick();
+    assert.equal(page.bubble.style.width, '320px');
+    assert.equal(page.bubble.style.height, '250px');
+    assert.deepEqual(stored.bubbleSize, { width: 320, height: 250 });
+    assert.equal(page.bubble.hidden, false);
+    assert.equal(page.window.document.body.innerHTML, before);
+
+    // 다음 말풍선에도 같은 크기를 쓴다.
+    page.close.click();
+    page.api.start();
+    page.fire('second', 'click');
+    await tick();
+    assert.equal(page.bubble.style.width, '320px');
+    assert.equal(page.bubble.style.height, '250px');
+
+    // 너무 작게 끌면 최소 크기에서 멈춘다.
+    page.mouse(page.grip, 'mousedown', { clientX: 500, clientY: 200 });
+    page.mouse(page.byId('second'), 'mousemove', { clientX: 0, clientY: 0 });
+    page.mouse(page.byId('second'), 'mouseup', { clientX: 0, clientY: 0 });
+    await tick();
+    assert.deepEqual(stored.bubbleSize, { width: 160, height: 130 });
+
+    // 저장 알림이 같은 크기로 돌아와도 말풍선을 옮기지 않는다.
+    const left = page.bubble.style.left;
+    target.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 0, right: 500, width: 500, height: 60 });
+    listeners.forEach((listener) => listener({ bubbleSize: { newValue: { width: 160, height: 130 } } }, 'local'));
+    assert.equal(page.bubble.style.left, left);
+
+    page.mouse(page.grip, 'dblclick');
+    assert.equal(page.bubble.style.width, '');
+    assert.equal(page.bubble.style.height, '');
+    assert.equal('bubbleSize' in stored, false);
+
+    // 다른 탭에서 바꾼 크기도 반영한다.
+    listeners.forEach((listener) => listener({ bubbleSize: { newValue: { width: 400, height: 300 } } }, 'local'));
+    assert.equal(page.bubble.style.width, '400px');
+  } finally {
+    delete globalThis.chrome;
+  }
 });
 
 test('옆과 아래에 자리가 없으면 말풍선을 문단 위에 둔다', async () => {
@@ -299,7 +471,10 @@ test('여러 문단에 걸친 드래그는 문단마다 따로 번역하고 버�
   const page = idle(async (text) => ({ ok: true, text: `ko(${text})` }));
   await page.drag(page.byId('multi').firstChild, 0, page.byId('second').firstChild, 9);
   assert.deepEqual(page.calls, ['Apples are red fruit.', 'They grow']);
-  assert.equal(page.body.textContent, 'ko(Apples are red fruit.)\nko(They grow)');
+  assert.deepEqual(
+    [...page.body.children].map((para) => para.textContent),
+    ['ko(Apples are red fruit.)', 'ko(They grow)'],
+  );
 });
 
 test('더블클릭 선택도 번역하고, 이동 없는 단순 클릭·키보드 선택은 번역하지 않는다', async () => {
@@ -850,4 +1025,61 @@ test('문단 선택 모드에서 문단 안을 드래그해도 그 문단을 번
   page.fire('second', 'click');
   await tick();
   assert.deepEqual(page.calls, ['They grow on trees.']);
+});
+
+test('연달아 놓인 <br>의 빈 줄을 말풍선에서도 유지한다', async () => {
+  const page = setup(async (text) => ({ ok: true, text: `ko(${text})` }));
+  page.byId('target').innerHTML = 'First line<br>\n<br>Second line';
+  page.fire('target', 'click');
+  await tick();
+  assert.equal(
+    page.body.innerHTML,
+    '<div class="para" data-role="plain">ko(First line)<br><br>ko(Second line)</div>',
+  );
+});
+
+test('쿼크 모드처럼 문서 높이가 창보다 커도 말풍선을 창 안에 둔다', async () => {
+  const page = setup(async () => ({ ok: true, text: '번역' }));
+  Object.defineProperty(page.window.document.documentElement, 'clientHeight', { value: 5000 });
+  const target = page.byId('target');
+  target.getBoundingClientRect = () => ({ top: 700, bottom: 760, left: 0, right: 1024, width: 1024, height: 60 });
+  Object.defineProperty(page.bubble, 'offsetHeight', { value: 100 });
+  page.fire('target', 'click');
+  await tick();
+  assert.equal(page.bubble.style.top, `${700 - 12 - 100}px`);
+});
+
+test('화면 아래쪽의 낮은 말풍선을 옆으로 끌어도 모서리가 화면 안에 남는다', async () => {
+  const page = setup(async () => ({ ok: true, text: '번역' }));
+  page.fire('target', 'click');
+  await tick();
+  const top = page.window.innerHeight - 60 - 8;
+  page.bubble.getBoundingClientRect = () => ({ left: 312, top });
+  Object.defineProperty(page.bubble, 'offsetHeight', { value: 60 });
+  Object.defineProperty(page.bubble, 'offsetWidth', { value: 200 });
+  page.mouse(page.grip, 'mousedown', { clientX: 500, clientY: 760 });
+  page.mouse(page.byId('second'), 'mousemove', { clientX: 540, clientY: 760 });
+  page.mouse(page.byId('second'), 'mouseup', { clientX: 540, clientY: 760 });
+  assert.equal(page.bubble.style.height, '130px');
+  assert.equal(page.bubble.style.top, `${page.window.innerHeight - 130 - 8}px`);
+  assert.equal(page.bubble.style.left, '312px');
+});
+
+test('<br> 뒤 링크 앞의 공백은 교체할 자리로 남긴다', async () => {
+  const page = setup(async (text) => ({ ok: true, text: text === 'docs' ? '문서' : text === 'Read first' ? '먼저 읽기' : '여기서 문서 를 보세요' }));
+  const target = page.byId('target');
+  target.innerHTML = 'Read first<br> <a href="#x">docs</a> are here';
+  page.fire('target', 'click');
+  await tick();
+  page.action.click();
+  await tick();
+  assert.equal(target.querySelector('a').textContent, '문서');
+});
+
+test('글자 없는 안쪽 블록의 <br>은 바깥 문단의 줄바꿈으로 세지 않는다', async () => {
+  const page = setup(async (text) => ({ ok: true, text: `ko(${text})` }));
+  page.byId('item-a').innerHTML = 'First<br>Second<p> <br> </p>Third';
+  page.fire('item-a', 'click');
+  await tick();
+  assert.equal(page.body.querySelectorAll('br').length, 1);
 });
