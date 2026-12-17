@@ -4,6 +4,7 @@
   "version": "0.3.0",
   "description": "드래그한 텍스트나 클릭한 문단을 Chrome 내장 Translator로 영어↔한국어 번역해 옆에 보여줍니다. 서버·외부 API를 쓰지 않습니다.",
   "minimum_chrome_version": "138",
+  "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
   "permissions": ["activeTab", "scripting", "storage"],
   "content_scripts": [
     {
@@ -14,6 +15,7 @@
   ],
   "action": {
     "default_title": "Selective Translate",
+    "default_icon": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
     "default_popup": "src/popup.html"
   },
   "background": {
